@@ -577,6 +577,9 @@ class _Validators:
         return obj <= max_value
 
     @staticmethod
+    # Here we use object because global validators can receive values of
+    # different types, including dictionaries, and should only check strings
+    # for email addresses.
     def does_not_contain_email(obj: object) -> bool:
         """Ensures that obj doesn't contain a valid email.
 
