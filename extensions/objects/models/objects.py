@@ -42,7 +42,7 @@ if MYPY:  # pragma: no cover
         error_category: str
         error_code: str
         error_message: str
-        error_line_number: str
+        error_line_number: Union[int, str]
 
     class FractionDict(TypedDict):
         """Dictionary representing the Fraction object."""
@@ -858,8 +858,10 @@ class CheckedProof(BaseObject):
                 error_category: str. The category of the error.
                 error_code: str. The error code.
                 error_message: str. The error message.
-                error_line_number: str. The line number at which the
-                    error has occurred.
+                error_line_number: int or str. The line number at which
+                    the error has occurred. The value is only validated
+                    for incorrect proofs, so a correct proof may pass
+                    through an unvalidated string value.
 
         Raises:
             TypeError. Cannot convert to the CheckedProof schema.
