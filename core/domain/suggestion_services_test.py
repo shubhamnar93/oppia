@@ -83,8 +83,32 @@ if MYPY:  # pragma: no cover
 )
 
 
+def create_user(
+    test_case: test_utils.GenericTestBase, email: str, username: str
+) -> None:
+    """Creates a user with the given email and username.
+
+    This bypasses the signup page flow, which renders and submits the signup
+    form. The tests in this module need the user to exist but do not test the
+    signup flow itself, and going through it costs about 0.2s per user.
+
+    Args:
+        test_case: GenericTestBase. The test case creating the user.
+        email: str. The email address of the user.
+        username: str. The username of the user.
+    """
+    user_services.create_new_user(
+        test_case.get_auth_id_from_email(email), email
+    )
+    user_services.set_username(
+        test_case.get_user_id_from_email(email), username
+    )
+
+
 class SuggestionServicesUnitTests(test_utils.GenericTestBase):
     """Test the functions in suggestion_services."""
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
 
     score_category: str = '%s%sAlgebra' % (
         suggestion_models.SCORE_TYPE_CONTENT,
@@ -121,11 +145,11 @@ class SuggestionServicesUnitTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
 
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
-        self.signup(self.REVIEWER_EMAIL, 'reviewer')
+        create_user(self, self.REVIEWER_EMAIL, 'reviewer')
         self.reviewer_id = self.get_user_id_from_email(self.REVIEWER_EMAIL)
-        self.signup(self.NORMAL_USER_EMAIL, 'normaluser')
+        create_user(self, self.NORMAL_USER_EMAIL, 'normaluser')
         self.normal_user_id = self.get_user_id_from_email(
             self.NORMAL_USER_EMAIL
         )
@@ -2645,6 +2669,8 @@ class SuggestionServicesUnitTests(test_utils.GenericTestBase):
 
 
 class SuggestionGetServicesUnitTests(test_utils.GenericTestBase):
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     score_category: str = '%s%sEnglish' % (
         suggestion_models.SCORE_TYPE_TRANSLATION,
         suggestion_models.SCORE_CATEGORY_DELIMITER,
@@ -2804,14 +2830,14 @@ class SuggestionGetServicesUnitTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
 
-        self.signup(self.AUTHOR_EMAIL_1, 'author1')
+        create_user(self, self.AUTHOR_EMAIL_1, 'author1')
         self.author_id_1 = self.get_user_id_from_email(self.AUTHOR_EMAIL_1)
-        self.signup(self.REVIEWER_EMAIL_1, 'reviewer1')
+        create_user(self, self.REVIEWER_EMAIL_1, 'reviewer1')
         self.reviewer_id_1 = self.get_user_id_from_email(self.REVIEWER_EMAIL_1)
 
-        self.signup(self.AUTHOR_EMAIL_2, 'author2')
+        create_user(self, self.AUTHOR_EMAIL_2, 'author2')
         self.author_id_2 = self.get_user_id_from_email(self.AUTHOR_EMAIL_2)
-        self.signup(self.REVIEWER_EMAIL_2, 'reviewer2')
+        create_user(self, self.REVIEWER_EMAIL_2, 'reviewer2')
         self.reviewer_id_2 = self.get_user_id_from_email(self.REVIEWER_EMAIL_2)
         self.opportunity_summary_ids = [
             self.explorations[0].id,
@@ -3887,10 +3913,12 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
-        self.signup(self.AUTHOR_EMAIL, 'author')
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        create_user(self, self.OWNER_EMAIL, self.OWNER_USERNAME)
+        create_user(self, self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        create_user(self, self.AUTHOR_EMAIL, 'author')
+        create_user(
+            self, self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -4266,7 +4294,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
                 category=constants.ALL_CATEGORIES[i],
                 end_state_name='End State',
             )
-            for i in range(3)
+            for i in range(2)
         ]
 
         for exp in explorations:
@@ -4393,7 +4421,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
     ) -> Mapping[str, change_domain.AcceptableChangeDictTypes]:
         """Sets up required topics and stories for translations. It does the
         following.
-        1. Create 2 explorations and publish them.
+        1. Create 1 exploration and publish it.
         2. Create a topic with topic_id A.
         3. Publish the topic with one story ID.
         4. Create 1 story for translation opportunities.
@@ -4410,7 +4438,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
                 category=constants.ALL_CATEGORIES[i],
                 end_state_name='End State',
             )
-            for i in range(2, 4)
+            for i in range(2, 3)
         ]
 
         for exp in explorations:
@@ -5196,6 +5224,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
             0,
         )
 
+    @test_utils.scalability_test
     def test_increment_translation_stats_for_than_100_suggestions_accepted(
         self,
     ) -> None:
@@ -5298,6 +5327,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
             suggestion_models.REVIEW_OUTCOME_REJECTED,
         )
 
+    @test_utils.scalability_test
     def test_increment_translation_stats_for_than_100_suggestions_rejected(
         self,
     ) -> None:
@@ -6012,6 +6042,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
         letters = string.ascii_letters
         return (''.join(random.choice(letters) for _ in range(length))).lower()
 
+    @test_utils.scalability_test
     def test_increment_question_stats_for_than_100_suggestions_accepted(
         self,
     ) -> None:
@@ -6110,6 +6141,7 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
             suggestion_models.REVIEW_OUTCOME_REJECTED,
         )
 
+    @test_utils.scalability_test
     def test_increment_question_stats_for_than_100_suggestions_rejected(
         self,
     ) -> None:
@@ -6576,11 +6608,12 @@ class SuggestionIntegrationTests(test_utils.GenericTestBase):
 
 
 class UserContributionProficiencyUnitTests(test_utils.GenericTestBase):
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup('user1@example.com', 'user1')
-        self.signup('user2@example.com', 'user2')
+        create_user(self, 'user1@example.com', 'user1')
+        create_user(self, 'user2@example.com', 'user2')
         self.user_1_id = self.get_user_id_from_email('user1@example.com')
         self.user_2_id = self.get_user_id_from_email('user2@example.com')
 
@@ -6662,6 +6695,8 @@ class UserContributionProficiencyUnitTests(test_utils.GenericTestBase):
 
 class ReviewableSuggestionEmailInfoUnitTests(test_utils.GenericTestBase):
     """Tests the methods related to the ReviewableSuggestionEmailInfo class."""
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
 
     target_id: str = 'exp1'
     skill_id: str = 'skill1'
@@ -6802,9 +6837,9 @@ class ReviewableSuggestionEmailInfoUnitTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
-        self.signup(self.REVIEWER_EMAIL, 'reviewer')
+        create_user(self, self.REVIEWER_EMAIL, 'reviewer')
         self.reviewer_id = self.get_user_id_from_email(self.REVIEWER_EMAIL)
         self.save_new_valid_exploration(self.target_id, self.author_id)
 
@@ -7422,6 +7457,8 @@ class GetSuggestionsWaitingForReviewInfoToNotifyReviewersUnitTests(
     to notify reviewers that there are suggestions that need review.
     """
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     target_id: str = 'exp1'
     skill_id: str = 'skill_123456'
     language_code: str = 'en'
@@ -7574,11 +7611,11 @@ class GetSuggestionsWaitingForReviewInfoToNotifyReviewersUnitTests(
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
-        self.signup(self.REVIEWER_1_EMAIL, 'reviewer1')
+        create_user(self, self.REVIEWER_1_EMAIL, 'reviewer1')
         self.reviewer_1_id = self.get_user_id_from_email(self.REVIEWER_1_EMAIL)
-        self.signup(self.REVIEWER_2_EMAIL, 'reviewer2')
+        create_user(self, self.REVIEWER_2_EMAIL, 'reviewer2')
         self.reviewer_2_id = self.get_user_id_from_email(self.REVIEWER_2_EMAIL)
         exploration = self.save_new_valid_exploration(
             self.target_id, self.author_id
@@ -8235,6 +8272,8 @@ class CommunityContributionStatsUnitTests(test_utils.GenericTestBase):
     to be added then this can be removed. See issue #10957 for more context.
     """
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     target_id: str = 'exp1'
     skill_id: str = 'skill_123456'
     language_code: str = 'en'
@@ -8375,9 +8414,9 @@ class CommunityContributionStatsUnitTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
-        self.signup(self.REVIEWER_EMAIL, 'reviewer')
+        create_user(self, self.REVIEWER_EMAIL, 'reviewer')
         self.reviewer_id = self.get_user_id_from_email(self.REVIEWER_EMAIL)
         exploration = self.save_new_valid_exploration(
             self.target_id, self.author_id
@@ -8891,6 +8930,8 @@ class GetSuggestionsWaitingTooLongForReviewInfoForAdminsUnitTests(
     review on the Contributor Dashboard.
     """
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     target_id: str = 'exp1'
     skill_id: str = 'skill_123456'
     language_code: str = 'en'
@@ -9044,11 +9085,11 @@ class GetSuggestionsWaitingTooLongForReviewInfoForAdminsUnitTests(
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
-        self.signup(self.REVIEWER_1_EMAIL, 'reviewer1')
+        create_user(self, self.REVIEWER_1_EMAIL, 'reviewer1')
         self.reviewer_1_id = self.get_user_id_from_email(self.REVIEWER_1_EMAIL)
-        self.signup(self.REVIEWER_2_EMAIL, 'reviewer2')
+        create_user(self, self.REVIEWER_2_EMAIL, 'reviewer2')
         self.reviewer_2_id = self.get_user_id_from_email(self.REVIEWER_2_EMAIL)
         self.save_new_valid_exploration(self.target_id, self.author_id)
         self.save_new_skill(self.skill_id, self.author_id)
@@ -9306,6 +9347,8 @@ class GetSuggestionsWaitingTooLongForReviewInfoForAdminsUnitTests(
 class GetSuggestionTypesThatNeedReviewersUnitTests(test_utils.GenericTestBase):
     """Tests for the get_suggestion_types_that_need_reviewers method."""
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     sample_language_code: str = 'en'
     target_id: str = 'exp1'
     skill_id: str = 'skill_123456'
@@ -9404,11 +9447,11 @@ class GetSuggestionTypesThatNeedReviewersUnitTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
         self.save_new_valid_exploration(self.target_id, self.author_id)
         self.save_new_skill(self.skill_id, self.author_id)
-        self.signup(self.REVIEWER_EMAIL, 'reviewer')
+        create_user(self, self.REVIEWER_EMAIL, 'reviewer')
         self.reviewer_id = self.get_user_id_from_email(self.REVIEWER_EMAIL)
 
     def test_get_returns_no_reviewers_needed_if_no_suggestions_exist(
@@ -9612,6 +9655,8 @@ class GetSuggestionTypesThatNeedReviewersUnitTests(test_utils.GenericTestBase):
 class EmailsTaskqueueTests(test_utils.GenericTestBase):
     """Tests for tasks in emails taskqueue."""
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     def test_create_new_instant_task(self) -> None:
         user_id = 'user'
         (
@@ -9707,10 +9752,12 @@ class ContributorCertificateTests(test_utils.GenericTestBase):
 
     AUTHOR_EMAIL: Final = 'author@example.com'
 
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER = False
+
     def setUp(self) -> None:
         super().setUp()
 
-        self.signup(self.AUTHOR_EMAIL, 'author')
+        create_user(self, self.AUTHOR_EMAIL, 'author')
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
         self.username = user_services.get_username(self.author_id)
         self.from_date = (

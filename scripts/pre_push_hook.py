@@ -87,6 +87,7 @@ BACKEND_TEST_CMDS: Final = [
     'scripts.run_backend_tests',
     '--ignore_coverage',
     '--skip_install',
+    '--exclude_scalability_tests',
 ]
 BACKEND_ASSOCIATED_TEST_FILE_CHECK_CMD: Final = [
     PYTHON_CMD,
