@@ -164,13 +164,18 @@ def start_linter(files: List[bytes]) -> int:
     return task.returncode
 
 
-def execute_mypy_checks() -> int:
+def execute_mypy_checks(files: List[str]) -> int:
     """Executes the mypy type checks.
+
+    Args:
+        files: list(str). Python files to type-check.
 
     Returns:
         int. The return code from mypy checks.
     """
-    task = subprocess.Popen([PYTHON_CMD, '-m', MYPY_TYPE_CHECK_MODULE])
+    task = subprocess.Popen(
+        [PYTHON_CMD, '-m', MYPY_TYPE_CHECK_MODULE, '--files'] + files
+    )
     task.communicate()
     return task.returncode
 
@@ -361,14 +366,22 @@ def main(args: Optional[List[str]] = None) -> None:
                     )
                     sys.exit(1)
 
-            print('Running mypy checks...')
-            mypy_check_status = execute_mypy_checks()
-            if mypy_check_status != 0:
-                print(
-                    'Push failed, please correct the mypy type annotation '
-                    'issues above.'
+            python_files_to_typecheck = [
+                file.decode('utf-8')
+                for file in files_to_lint
+                if file.endswith((b'.py', b'.pyi'))
+            ]
+            if python_files_to_typecheck:
+                print('Running mypy checks...')
+                mypy_check_status = execute_mypy_checks(
+                    python_files_to_typecheck
                 )
-                sys.exit(mypy_check_status)
+                if mypy_check_status != 0:
+                    print(
+                        'Push failed, please correct the mypy type annotation '
+                        'issues above.'
+                    )
+                    sys.exit(mypy_check_status)
 
             print('Running backend-associated-test-file checks ...')
             backend_associated_test_file_check_status = (
