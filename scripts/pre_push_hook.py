@@ -75,11 +75,13 @@ PYTHON_CMD: Final = 'python'
 OPPIA_PARENT_DIR: Final = os.path.join(
     FILE_DIR, os.pardir, os.pardir, os.pardir
 )
+# Coverage is checked in CI, so skip it here to keep pre-push fast. The build
+# step is also skipped because karma compiles the sources itself.
 FRONTEND_TEST_CMDS: Final = [
     PYTHON_CMD,
     '-m',
     'scripts.run_frontend_tests',
-    '--check_coverage',
+    '--skip_build',
 ]
 BACKEND_TEST_CMDS: Final = [
     PYTHON_CMD,
