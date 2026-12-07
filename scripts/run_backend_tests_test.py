@@ -278,6 +278,25 @@ class RunBackendTestsTests(test_utils.GenericTestBase):
             os.path.join(_LOAD_TESTS_DIR, 'new_test.py'), test_modules
         )
 
+    def test_dist_dir_is_not_treated_as_test_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dist_test_dir = os.path.join(temp_dir, 'dist', 'extensions')
+            os.makedirs(dist_test_dir)
+            # The Angular build copies extension test files into dist, so we
+            # simulate one here to check that it is ignored.
+            with open(
+                os.path.join(dist_test_dir, 'dist_test.py'),
+                'w',
+                encoding='utf-8',
+            ):
+                pass
+
+            test_modules = run_backend_tests.get_all_test_targets_from_path(
+                temp_dir
+            )
+
+        self.assertEqual([], test_modules)
+
     def test_subprocess_error_while_execution_throws_error(self) -> None:
 
         test_cmd = 'python -m scripts.run_backend_tests'
