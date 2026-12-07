@@ -73,7 +73,139 @@ secrets_services = models.Registry.import_secrets_services()
 )
 
 
-class OpenAccessDecoratorTests(test_utils.GenericTestBase):
+class AclDecoratorsTestBase(test_utils.GenericTestBase):
+    """Base class for the ACL decorator tests.
+
+    These tests never use the default super admin, so we skip creating it:
+    every creation runs a full signup, which makes each test slower without
+    testing any access control behaviour. Roles, bans and topic manager
+    assignments are applied directly through the domain services instead of
+    the admin HTTP handlers, which avoids the extra web requests and the
+    super admin login that the handlers require.
+    """
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER: bool = False
+
+    def setUp(self) -> None:
+        super().setUp()
+        # `GenericTestBase` used to finish its setUp by signing up the default
+        # super admin, which logged out as a side effect. Since we skip that
+        # signup, reset the login state explicitly so that tests always start
+        # as guests and never inherit login state from an earlier test.
+        self.logout()
+
+    def create_user(self, email: str, username: str) -> str:
+        """Creates a user directly, bypassing the signup web flow.
+
+        The ACL decorators only need the user's email, username and auth
+        association. The signup flow additionally renders web pages and fetches
+        an avatar, all of which make tests slower without testing anything
+        about access control.
+
+        Args:
+            email: str. The email of the user.
+            username: str. The username of the user.
+
+        Returns:
+            str. The user ID of the newly created user.
+        """
+        user_settings = user_services.create_new_user(
+            self.get_auth_id_from_email(email), email
+        )
+        # Tests use unique usernames, so the uniqueness check in
+        # `set_username` is unnecessary and costs an extra datastore query.
+        user_settings.username = username
+        # Web handlers treat accounts without an up-to-date terms agreement
+        # as partially logged in and block them, so record the agreement.
+        user_settings.last_agreed_to_terms = utils.get_current_utc_datetime()
+        user_services.save_user_settings(user_settings)
+        return user_settings.user_id
+
+    def add_user_role(self, username: str, user_role: str) -> None:
+        """Assigns a role to the given user.
+
+        Args:
+            username: str. The username of the user.
+            user_role: str. The role to assign.
+        """
+        user_id = user_services.get_user_id_from_username(username)
+        assert user_id is not None
+        user_services.add_user_role(user_id, user_role)
+
+    def set_curriculum_admins(self, usernames: List[str]) -> None:
+        """Sets the role of the given users as CURRICULUM_ADMIN.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+        """
+        for username in usernames:
+            self.add_user_role(username, feconf.ROLE_ID_CURRICULUM_ADMIN)
+
+    def set_moderators(self, usernames: List[str]) -> None:
+        """Sets the role of the given users as MODERATOR.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+        """
+        for username in usernames:
+            self.add_user_role(username, feconf.ROLE_ID_MODERATOR)
+
+    def set_question_admins(self, usernames: List[str]) -> None:
+        """Sets the role of the given users as QUESTION_ADMIN.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+        """
+        for username in usernames:
+            self.add_user_role(username, feconf.ROLE_ID_QUESTION_ADMIN)
+
+    def set_collection_editors(self, usernames: List[str]) -> None:
+        """Sets the role of the given users as COLLECTION_EDITOR.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+        """
+        for username in usernames:
+            self.add_user_role(username, feconf.ROLE_ID_COLLECTION_EDITOR)
+
+    def set_topic_managers(self, usernames: List[str], topic_id: str) -> None:
+        """Assigns the given users as managers of the given topic.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+            topic_id: str. The ID of the topic.
+        """
+        for username in usernames:
+            user_id = user_services.get_user_id_from_username(username)
+            assert user_id is not None
+            user_settings = user_services.get_user_settings(user_id)
+            if feconf.ROLE_ID_TOPIC_MANAGER not in user_settings.roles:
+                user_services.add_user_role(
+                    user_id, feconf.ROLE_ID_TOPIC_MANAGER
+                )
+            topic_manager = user_services.get_user_actions_info(user_id)
+            topic_services.assign_role(
+                user_services.get_system_user(),
+                topic_manager,
+                topic_domain.ROLE_MANAGER,
+                topic_id,
+            )
+
+    def mark_user_banned(self, username: str) -> None:
+        """Marks the given user as banned.
+
+        Args:
+            username: str. The username of the user.
+        """
+        user_id = user_services.get_user_id_from_username(username)
+        assert user_id is not None
+        topic_services.deassign_user_from_all_topics(
+            user_services.get_system_user(), user_id
+        )
+        user_services.mark_user_banned(user_id)
+
+
+class OpenAccessDecoratorTests(AclDecoratorsTestBase):
     """Tests for open access decorator."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -88,7 +220,7 @@ class OpenAccessDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
+        self.create_user(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock', self.MockHandler)],
@@ -109,7 +241,7 @@ class OpenAccessDecoratorTests(test_utils.GenericTestBase):
         self.assertTrue(response['success'])
 
 
-class ViewSkillsDecoratorTests(test_utils.GenericTestBase):
+class ViewSkillsDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_view_skills decorator."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -129,7 +261,9 @@ class ViewSkillsDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
@@ -178,7 +312,7 @@ class ViewSkillsDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class CertificateAssessmentDecoratorTests(test_utils.GenericTestBase):
+class CertificateAssessmentDecoratorTests(AclDecoratorsTestBase):
     """Tests for certificate assessment ACL decorators."""
 
     class SubmitMockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -197,7 +331,7 @@ class CertificateAssessmentDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
+        self.create_user(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
         self.user_id = self.get_user_id_from_email(self.VIEWER_EMAIL)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -274,7 +408,7 @@ class CertificateAssessmentDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
     def test_submit_decorator_rejects_another_learners_attempt(self) -> None:
-        self.signup('otheruser@example.com', 'otheruser')
+        self.create_user('otheruser@example.com', 'otheruser')
         other_user_id = self.get_user_id_from_email('otheruser@example.com')
         attempt = self._create_certificate_assessment_attempt_model(
             other_user_id
@@ -326,7 +460,7 @@ class CertificateAssessmentDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class DownloadExplorationDecoratorTests(test_utils.GenericTestBase):
+class DownloadExplorationDecoratorTests(AclDecoratorsTestBase):
     """Tests for download exploration decorator."""
 
     user_email = 'user@example.com'
@@ -348,9 +482,9 @@ class DownloadExplorationDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -460,7 +594,7 @@ class DownloadExplorationDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class ViewExplorationStatsDecoratorTests(test_utils.GenericTestBase):
+class ViewExplorationStatsDecoratorTests(AclDecoratorsTestBase):
     """Tests for view exploration stats decorator."""
 
     user_email = 'user@example.com'
@@ -482,9 +616,9 @@ class ViewExplorationStatsDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -594,7 +728,7 @@ class ViewExplorationStatsDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class RequireUserIdElseRedirectToHomepageTests(test_utils.GenericTestBase):
+class RequireUserIdElseRedirectToHomepageTests(AclDecoratorsTestBase):
     """Tests for require_user_id_else_redirect_to_homepage decorator."""
 
     username = 'user'
@@ -612,7 +746,7 @@ class RequireUserIdElseRedirectToHomepageTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock/', self.MockHandler)],
@@ -636,7 +770,7 @@ class RequireUserIdElseRedirectToHomepageTests(test_utils.GenericTestBase):
 
 
 class CertificateAssessmentAttemptResultAccessDecoratorTests(
-    test_utils.GenericTestBase
+    AclDecoratorsTestBase
 ):
     """Tests for can_access_certificate_assessment_attempt_result decorator."""
 
@@ -659,8 +793,8 @@ class CertificateAssessmentAttemptResultAccessDecoratorTests(
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.other_email, self.other_username)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.other_email, self.other_username)
         self.user_id = self.get_user_id_from_email(self.user_email)
 
         self.mock_testapp = webtest.TestApp(
@@ -734,7 +868,7 @@ class CertificateAssessmentAttemptResultAccessDecoratorTests(
         self.logout()
 
 
-class PlayExplorationDecoratorTests(test_utils.GenericTestBase):
+class PlayExplorationDecoratorTests(AclDecoratorsTestBase):
     """Tests for play exploration decorator."""
 
     user_email = 'user@example.com'
@@ -756,9 +890,9 @@ class PlayExplorationDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -829,7 +963,7 @@ class PlayExplorationDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class PlayExplorationAsLoggedInUserTests(test_utils.GenericTestBase):
+class PlayExplorationAsLoggedInUserTests(AclDecoratorsTestBase):
     """Tests for can_play_exploration_as_logged_in_user decorator."""
 
     user_email = 'user@example.com'
@@ -851,9 +985,9 @@ class PlayExplorationAsLoggedInUserTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -923,7 +1057,7 @@ class PlayExplorationAsLoggedInUserTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class PlayCollectionDecoratorTests(test_utils.GenericTestBase):
+class PlayCollectionDecoratorTests(AclDecoratorsTestBase):
     """Tests for play collection decorator."""
 
     user_email = 'user@example.com'
@@ -947,9 +1081,9 @@ class PlayCollectionDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -1032,7 +1166,7 @@ class PlayCollectionDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class EditCollectionDecoratorTests(test_utils.GenericTestBase):
+class EditCollectionDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_edit_collection decorator."""
 
     user_email = 'user@example.com'
@@ -1054,10 +1188,12 @@ class EditCollectionDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.set_moderators([self.MODERATOR_USERNAME])
@@ -1160,7 +1296,7 @@ class EditCollectionDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class ClassroomExistDecoratorTests(test_utils.GenericTestBase):
+class ClassroomExistDecoratorTests(AclDecoratorsTestBase):
     """Tests for does_classroom_exist decorator"""
 
     class MockDataHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -1188,12 +1324,14 @@ class ClassroomExistDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.user_id_admin = self.get_user_id_from_email(
             self.CURRICULUM_ADMIN_EMAIL
         )
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
         self.editor_id = self.get_user_id_from_email(self.EDITOR_EMAIL)
 
         self.save_new_valid_classroom()
@@ -1233,7 +1371,7 @@ class ClassroomExistDecoratorTests(test_utils.GenericTestBase):
             )
 
 
-class CreateExplorationDecoratorTests(test_utils.GenericTestBase):
+class CreateExplorationDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_create_exploration decorator."""
 
     username = 'banneduser'
@@ -1251,8 +1389,8 @@ class CreateExplorationDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.mark_user_banned(self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -1288,7 +1426,7 @@ class CreateExplorationDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response.status_int, 302)
 
 
-class CreateCollectionDecoratorTests(test_utils.GenericTestBase):
+class CreateCollectionDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_create_collection decorator."""
 
     username = 'collectioneditor'
@@ -1306,9 +1444,11 @@ class CreateCollectionDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
-        self.signup(self.user_email, self.username)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(self.user_email, self.username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_collection_editors([self.username])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.mock_testapp = webtest.TestApp(
@@ -1345,7 +1485,7 @@ class CreateCollectionDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class AccessCreatorDashboardTests(test_utils.GenericTestBase):
+class AccessCreatorDashboardTests(AclDecoratorsTestBase):
     """Tests for can_access_creator_dashboard decorator."""
 
     username = 'banneduser'
@@ -1363,8 +1503,8 @@ class AccessCreatorDashboardTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.mark_user_banned(self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -1393,7 +1533,7 @@ class AccessCreatorDashboardTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class CommentOnFeedbackThreadTests(test_utils.GenericTestBase):
+class CommentOnFeedbackThreadTests(AclDecoratorsTestBase):
     """Tests for can_comment_on_feedback_thread decorator."""
 
     published_exp_id = 'exp_0'
@@ -1415,10 +1555,12 @@ class CommentOnFeedbackThreadTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
@@ -1547,7 +1689,7 @@ class CommentOnFeedbackThreadTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CreateFeedbackThreadTests(test_utils.GenericTestBase):
+class CreateFeedbackThreadTests(AclDecoratorsTestBase):
     """Tests for can_create_feedback_thread decorator."""
 
     published_exp_id = 'exp_0'
@@ -1569,10 +1711,12 @@ class CreateFeedbackThreadTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
@@ -1649,7 +1793,7 @@ class CreateFeedbackThreadTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class ViewFeedbackThreadTests(test_utils.GenericTestBase):
+class ViewFeedbackThreadTests(AclDecoratorsTestBase):
     """Tests for can_view_feedback_thread decorator."""
 
     published_exp_id = 'exp_0'
@@ -1671,10 +1815,12 @@ class ViewFeedbackThreadTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
@@ -1789,7 +1935,7 @@ class ViewFeedbackThreadTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class RateExplorationTests(test_utils.GenericTestBase):
+class RateExplorationTests(AclDecoratorsTestBase):
     """Tests for can_rate_exploration decorator."""
 
     username = 'user'
@@ -1810,7 +1956,7 @@ class RateExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock/<exploration_id>', self.MockHandler)],
@@ -1830,7 +1976,7 @@ class RateExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class AccessModeratorPageTests(test_utils.GenericTestBase):
+class AccessModeratorPageTests(AclDecoratorsTestBase):
     """Tests for can_access_moderator_page decorator."""
 
     username = 'user'
@@ -1848,8 +1994,8 @@ class AccessModeratorPageTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -1878,7 +2024,7 @@ class AccessModeratorPageTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class FlagExplorationTests(test_utils.GenericTestBase):
+class FlagExplorationTests(AclDecoratorsTestBase):
     """Tests for can_flag_exploration decorator."""
 
     username = 'user'
@@ -1899,7 +2045,7 @@ class FlagExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock/<exploration_id>', self.MockHandler)],
@@ -1919,7 +2065,7 @@ class FlagExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class SubscriptionToUsersTests(test_utils.GenericTestBase):
+class SubscriptionToUsersTests(AclDecoratorsTestBase):
     """Tests for can_subscribe_to_users decorator."""
 
     username = 'user'
@@ -1937,7 +2083,7 @@ class SubscriptionToUsersTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock/', self.MockHandler)],
@@ -1957,7 +2103,7 @@ class SubscriptionToUsersTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class SendModeratorEmailsTests(test_utils.GenericTestBase):
+class SendModeratorEmailsTests(AclDecoratorsTestBase):
     """Tests for can_send_moderator_emails decorator."""
 
     username = 'user'
@@ -1975,8 +2121,8 @@ class SendModeratorEmailsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -2005,7 +2151,7 @@ class SendModeratorEmailsTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class CanAccessReleaseCoordinatorPageDecoratorTests(test_utils.GenericTestBase):
+class CanAccessReleaseCoordinatorPageDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_release_coordinator_page decorator."""
 
     username = 'user'
@@ -2024,10 +2170,12 @@ class CanAccessReleaseCoordinatorPageDecoratorTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
 
-        self.signup(
+        self.create_user(
             self.RELEASE_COORDINATOR_EMAIL, self.RELEASE_COORDINATOR_USERNAME
         )
 
@@ -2093,7 +2241,7 @@ class CanAccessReleaseCoordinatorPageDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanAccessBlogAdminPageDecoratorTests(test_utils.GenericTestBase):
+class CanAccessBlogAdminPageDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_blog_admin_page decorator."""
 
     username = 'user'
@@ -2111,9 +2259,9 @@ class CanAccessBlogAdminPageDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
 
         self.add_user_role(self.BLOG_ADMIN_USERNAME, feconf.ROLE_ID_BLOG_ADMIN)
         self.add_user_role(
@@ -2167,7 +2315,7 @@ class CanAccessBlogAdminPageDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanManageBlogPostEditorsDecoratorTests(test_utils.GenericTestBase):
+class CanManageBlogPostEditorsDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_manage_blog_post_editors decorator."""
 
     username = 'user'
@@ -2185,9 +2333,9 @@ class CanManageBlogPostEditorsDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
-        self.signup(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
 
         self.add_user_role(self.BLOG_ADMIN_USERNAME, feconf.ROLE_ID_BLOG_ADMIN)
         self.add_user_role(
@@ -2248,7 +2396,7 @@ class CanManageBlogPostEditorsDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanAccessBlogDashboardDecoratorTests(test_utils.GenericTestBase):
+class CanAccessBlogDashboardDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_blog_dashboard decorator."""
 
     username = 'user'
@@ -2266,10 +2414,10 @@ class CanAccessBlogDashboardDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
 
-        self.signup(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
 
         self.add_user_role(self.BLOG_ADMIN_USERNAME, feconf.ROLE_ID_BLOG_ADMIN)
 
@@ -2323,7 +2471,7 @@ class CanAccessBlogDashboardDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanDeleteBlogPostTests(test_utils.GenericTestBase):
+class CanDeleteBlogPostTests(AclDecoratorsTestBase):
     """Tests for can_delete_blog_post decorator."""
 
     username = 'userone'
@@ -2343,10 +2491,10 @@ class CanDeleteBlogPostTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
 
-        self.signup(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
 
         self.add_user_role(
             self.BLOG_EDITOR_USERNAME, feconf.ROLE_ID_BLOG_POST_EDITOR
@@ -2433,7 +2581,7 @@ class CanDeleteBlogPostTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanEditBlogPostTests(test_utils.GenericTestBase):
+class CanEditBlogPostTests(AclDecoratorsTestBase):
     """Tests for can_edit_blog_post decorator."""
 
     username = 'userone'
@@ -2453,9 +2601,9 @@ class CanEditBlogPostTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.BLOG_EDITOR_EMAIL, self.BLOG_EDITOR_USERNAME)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.user_email, self.username)
 
         self.add_user_role(
             self.BLOG_EDITOR_USERNAME, feconf.ROLE_ID_BLOG_POST_EDITOR
@@ -2542,7 +2690,7 @@ class CanEditBlogPostTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanRunAnyJobDecoratorTests(test_utils.GenericTestBase):
+class CanRunAnyJobDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_run_any_job decorator."""
 
     username = 'user'
@@ -2561,10 +2709,12 @@ class CanRunAnyJobDecoratorTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
 
-        self.signup(
+        self.create_user(
             self.RELEASE_COORDINATOR_EMAIL, self.RELEASE_COORDINATOR_USERNAME
         )
 
@@ -2620,7 +2770,7 @@ class CanRunAnyJobDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanAccessTranslationStatsDecoratorTests(test_utils.GenericTestBase):
+class CanAccessTranslationStatsDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_translation_stats decorator."""
 
     username = 'user'
@@ -2640,9 +2790,9 @@ class CanAccessTranslationStatsDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
 
-        self.signup(
+        self.create_user(
             self.TRANSLATION_ADMIN_EMAIL, self.TRANSLATION_ADMIN_USERNAME
         )
         self.add_user_role(
@@ -2688,7 +2838,7 @@ class CanAccessTranslationStatsDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanManageMemcacheDecoratorTests(test_utils.GenericTestBase):
+class CanManageMemcacheDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_manage_memcache decorator."""
 
     username = 'user'
@@ -2707,10 +2857,12 @@ class CanManageMemcacheDecoratorTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
 
-        self.signup(
+        self.create_user(
             self.RELEASE_COORDINATOR_EMAIL, self.RELEASE_COORDINATOR_USERNAME
         )
 
@@ -2772,7 +2924,7 @@ class CanManageMemcacheDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanManageContributorsRoleDecoratorTests(test_utils.GenericTestBase):
+class CanManageContributorsRoleDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_manage_contributors_role decorator."""
 
     username = 'user'
@@ -2792,12 +2944,14 @@ class CanManageContributorsRoleDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
+        self.create_user(self.user_email, self.username)
 
-        self.signup(
+        self.create_user(
             self.TRANSLATION_ADMIN_EMAIL, self.TRANSLATION_ADMIN_USERNAME
         )
-        self.signup(self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME)
+        self.create_user(
+            self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME
+        )
 
         self.add_user_role(
             self.TRANSLATION_ADMIN_USERNAME, feconf.ROLE_ID_TRANSLATION_ADMIN
@@ -2907,7 +3061,7 @@ class CanManageContributorsRoleDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanManageFeaturedTranslationLanguagesTests(test_utils.GenericTestBase):
+class CanManageFeaturedTranslationLanguagesTests(AclDecoratorsTestBase):
     """Tests for the can_manage_featured_translation_languages decorator."""
 
     TRANSLATION_ADMIN_EMAIL = 'translationadmin@example.com'
@@ -2927,17 +3081,19 @@ class CanManageFeaturedTranslationLanguagesTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(
+        self.create_user(
             self.TRANSLATION_ADMIN_EMAIL, self.TRANSLATION_ADMIN_USERNAME
         )
         self.add_user_role(
             self.TRANSLATION_ADMIN_USERNAME, feconf.ROLE_ID_TRANSLATION_ADMIN
         )
-        self.signup(self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME)
+        self.create_user(
+            self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME
+        )
         self.add_user_role(
             self.QUESTION_ADMIN_USERNAME, feconf.ROLE_ID_QUESTION_ADMIN
         )
-        self.signup(
+        self.create_user(
             self.TRANSLATION_COORDINATOR_EMAIL,
             self.TRANSLATION_COORDINATOR_USERNAME,
         )
@@ -2976,7 +3132,7 @@ class CanManageFeaturedTranslationLanguagesTests(test_utils.GenericTestBase):
             self.get_json('/mock', expected_status_int=401)
 
 
-class DeleteAnyUserTests(test_utils.GenericTestBase):
+class DeleteAnyUserTests(AclDecoratorsTestBase):
     """Tests for can_delete_any_user decorator."""
 
     username = 'user'
@@ -2995,8 +3151,10 @@ class DeleteAnyUserTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock/', self.MockHandler)],
@@ -3022,7 +3180,7 @@ class DeleteAnyUserTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class VoiceoverExplorationTests(test_utils.GenericTestBase):
+class VoiceoverExplorationTests(AclDecoratorsTestBase):
     """Tests for can_voiceover_exploration decorator."""
 
     role = rights_domain.ROLE_VOICE_ARTIST
@@ -3049,13 +3207,17 @@ class VoiceoverExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
-        self.signup(self.banned_user_email, self.banned_username)
-        self.signup(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
-        self.signup(self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_username)
+        self.create_user(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
+        self.create_user(
+            self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME
+        )
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.voice_artist_id = self.get_user_id_from_email(
             self.VOICE_ARTIST_EMAIL
@@ -3189,7 +3351,7 @@ class VoiceoverExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class VoiceArtistManagementTests(test_utils.GenericTestBase):
+class VoiceArtistManagementTests(AclDecoratorsTestBase):
     """Tests for can_add_voice_artist and can_remove_voice_artist decorator."""
 
     role = rights_domain.ROLE_VOICE_ARTIST
@@ -3229,13 +3391,17 @@ class VoiceArtistManagementTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
-        self.signup(self.banned_user_email, self.banned_username)
-        self.signup(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(
+            self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_username)
+        self.create_user(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.voiceover_admin_id = self.get_user_id_from_email(
             self.VOICEOVER_ADMIN_EMAIL
@@ -3467,7 +3633,7 @@ class VoiceArtistManagementTests(test_utils.GenericTestBase):
             )
 
 
-class EditExplorationTests(test_utils.GenericTestBase):
+class EditExplorationTests(AclDecoratorsTestBase):
     """Tests for can_edit_exploration decorator."""
 
     username = 'banneduser'
@@ -3489,10 +3655,12 @@ class EditExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
@@ -3577,7 +3745,7 @@ class EditExplorationTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class ManageOwnAccountTests(test_utils.GenericTestBase):
+class ManageOwnAccountTests(AclDecoratorsTestBase):
     """Tests for decorator can_manage_own_account."""
 
     banned_user = 'banneduser'
@@ -3597,8 +3765,8 @@ class ManageOwnAccountTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.banned_user_email, self.banned_user)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_user)
+        self.create_user(self.user_email, self.username)
         self.mark_user_banned(self.banned_user)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -3627,7 +3795,7 @@ class ManageOwnAccountTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class AccessAdminPageTests(test_utils.GenericTestBase):
+class AccessAdminPageTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_admin_page."""
 
     banned_user = 'banneduser'
@@ -3647,8 +3815,8 @@ class AccessAdminPageTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.banned_user_email, self.banned_user)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_user)
+        self.create_user(self.user_email, self.username)
         self.mark_user_banned(self.banned_user)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -3686,7 +3854,7 @@ class AccessAdminPageTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class AccessContributorDashboardAdminPageTests(test_utils.GenericTestBase):
+class AccessContributorDashboardAdminPageTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_contributor_dashboard_admin_page."""
 
     banned_user = 'banneduser'
@@ -3706,9 +3874,9 @@ class AccessContributorDashboardAdminPageTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.banned_user_email, self.banned_user)
-        self.signup(self.user_email, self.username)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.banned_user_email, self.banned_user)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.mark_user_banned(self.banned_user)
         self.user = user_services.get_user_actions_info(
@@ -3794,7 +3962,7 @@ class AccessContributorDashboardAdminPageTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class UploadExplorationTests(test_utils.GenericTestBase):
+class UploadExplorationTests(AclDecoratorsTestBase):
     """Tests for can_upload_exploration decorator."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -3809,8 +3977,10 @@ class UploadExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [webapp2.Route('/mock_upload_exploration/', self.MockHandler)],
@@ -3846,7 +4016,7 @@ class UploadExplorationTests(test_utils.GenericTestBase):
         )
 
 
-class DeleteExplorationTests(test_utils.GenericTestBase):
+class DeleteExplorationTests(AclDecoratorsTestBase):
     """Tests for can_delete_exploration decorator."""
 
     private_exp_id = 'exp_0'
@@ -3866,8 +4036,8 @@ class DeleteExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -3940,7 +4110,7 @@ class DeleteExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class SuggestChangesToExplorationTests(test_utils.GenericTestBase):
+class SuggestChangesToExplorationTests(AclDecoratorsTestBase):
     """Tests for can_suggest_changes_to_exploration decorator."""
 
     username = 'user'
@@ -3963,8 +4133,8 @@ class SuggestChangesToExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.banned_user_email, self.banned_username)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_username)
         self.mark_user_banned(self.banned_username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -3989,7 +4159,7 @@ class SuggestChangesToExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class SuggestChangesDecoratorsTests(test_utils.GenericTestBase):
+class SuggestChangesDecoratorsTests(AclDecoratorsTestBase):
     """Tests for can_suggest_changes decorator."""
 
     username = 'user'
@@ -4010,8 +4180,8 @@ class SuggestChangesDecoratorsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.banned_user_email, self.banned_username)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_username)
         self.mark_user_banned(self.banned_username)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -4033,7 +4203,7 @@ class SuggestChangesDecoratorsTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class ResubmitSuggestionDecoratorsTests(test_utils.GenericTestBase):
+class ResubmitSuggestionDecoratorsTests(AclDecoratorsTestBase):
     """Tests for can_resubmit_suggestion decorator."""
 
     owner_username = 'owner'
@@ -4067,9 +4237,9 @@ class ResubmitSuggestionDecoratorsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.author_email, self.author_username)
-        self.signup(self.user_email, self.username)
-        self.signup(self.owner_email, self.owner_username)
+        self.create_user(self.author_email, self.author_username)
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.owner_email, self.owner_username)
         self.author_id = self.get_user_id_from_email(self.author_email)
         self.owner_id = self.get_user_id_from_email(self.owner_email)
         self.mock_testapp = webtest.TestApp(
@@ -4120,7 +4290,7 @@ class ResubmitSuggestionDecoratorsTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
+class DecoratorForAcceptingSuggestionTests(AclDecoratorsTestBase):
     """Tests for get_decorator_for_accepting_suggestion decorator."""
 
     AUTHOR_USERNAME: Final = 'author'
@@ -4167,11 +4337,13 @@ class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.AUTHOR_EMAIL, self.AUTHOR_USERNAME)
-        self.signup(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.AUTHOR_EMAIL, self.AUTHOR_USERNAME)
+        self.create_user(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.EDITOR_EMAIL, self.EDITOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.author_id = self.get_user_id_from_email(self.AUTHOR_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -4355,7 +4527,7 @@ class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
             )
 
 
-class ViewReviewableSuggestionsTests(test_utils.GenericTestBase):
+class ViewReviewableSuggestionsTests(AclDecoratorsTestBase):
     """Tests for can_view_reviewable_suggestions decorator."""
 
     TARGET_TYPE = feconf.ENTITY_TYPE_EXPLORATION
@@ -4377,8 +4549,10 @@ class ViewReviewableSuggestionsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.VIEWER_EMAIL, self.VIEWER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -4501,7 +4675,7 @@ class ViewReviewableSuggestionsTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class PublishExplorationTests(test_utils.GenericTestBase):
+class PublishExplorationTests(AclDecoratorsTestBase):
     """Tests for can_publish_exploration decorator."""
 
     private_exp_id = 'exp_0'
@@ -4521,9 +4695,11 @@ class PublishExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -4588,7 +4764,7 @@ class PublishExplorationTests(test_utils.GenericTestBase):
         self.assertEqual(response['exploration_id'], self.private_exp_id)
 
 
-class ModifyExplorationRolesTests(test_utils.GenericTestBase):
+class ModifyExplorationRolesTests(AclDecoratorsTestBase):
     """Tests for can_modify_exploration_roles decorator."""
 
     private_exp_id = 'exp_0'
@@ -4609,10 +4785,12 @@ class ModifyExplorationRolesTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         self.set_moderators([self.MODERATOR_USERNAME])
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
@@ -4659,7 +4837,7 @@ class ModifyExplorationRolesTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CollectionPublishStatusTests(test_utils.GenericTestBase):
+class CollectionPublishStatusTests(AclDecoratorsTestBase):
     """Tests can_publish_collection and can_unpublish_collection decorators."""
 
     user_email = 'user@example.com'
@@ -4697,10 +4875,12 @@ class CollectionPublishStatusTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.set_moderators([self.MODERATOR_USERNAME])
@@ -4800,7 +4980,7 @@ class CollectionPublishStatusTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class AccessLearnerDashboardDecoratorTests(test_utils.GenericTestBase):
+class AccessLearnerDashboardDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_access_learner_dashboard."""
 
     user = 'user'
@@ -4820,8 +5000,8 @@ class AccessLearnerDashboardDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.user)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.user_email, self.user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -4852,7 +5032,7 @@ class AccessLearnerDashboardDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class AccessLearnerGroupsDecoratorTests(test_utils.GenericTestBase):
+class AccessLearnerGroupsDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_access_learner_groups."""
 
     user = 'user'
@@ -4872,8 +5052,8 @@ class AccessLearnerGroupsDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.user)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.user_email, self.user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -4904,7 +5084,7 @@ class AccessLearnerGroupsDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class EditTopicDecoratorTests(test_utils.GenericTestBase):
+class EditTopicDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_edit_topic."""
 
     manager_username = 'topicmanager'
@@ -4925,9 +5105,11 @@ class EditTopicDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.manager_email, self.manager_username)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.manager_email, self.manager_username)
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -4987,7 +5169,7 @@ class EditTopicDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class DeleteTopicDecoratorTests(test_utils.GenericTestBase):
+class DeleteTopicDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_delete_topic."""
 
     viewer_username = 'viewer'
@@ -5006,8 +5188,10 @@ class DeleteTopicDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5064,7 +5248,7 @@ class DeleteTopicDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class ViewAnyTopicEditorDecoratorTests(test_utils.GenericTestBase):
+class ViewAnyTopicEditorDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_view_any_topic_editor."""
 
     viewer_username = 'viewer'
@@ -5083,8 +5267,10 @@ class ViewAnyTopicEditorDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5146,7 +5332,7 @@ class ViewAnyTopicEditorDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class EditStoryDecoratorTests(test_utils.GenericTestBase):
+class EditStoryDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_edit_story."""
 
     manager_username = 'topicmanager'
@@ -5166,7 +5352,9 @@ class EditStoryDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5233,7 +5421,7 @@ class EditStoryDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
     def test_topic_manager_can_edit_story(self) -> None:
-        self.signup(self.manager_email, self.manager_username)
+        self.create_user(self.manager_email, self.manager_username)
         self.set_topic_managers([self.manager_username], self.topic_id)
 
         self.login(self.manager_email)
@@ -5243,7 +5431,7 @@ class EditStoryDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
     def test_normal_user_cannot_edit_story(self) -> None:
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.viewer_email, self.viewer_username)
 
         self.login(self.viewer_email)
         with self.swap(self, 'testapp', self.mock_testapp):
@@ -5261,7 +5449,7 @@ class EditStoryDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class DeleteStoryDecoratorTests(test_utils.GenericTestBase):
+class DeleteStoryDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_delete_story."""
 
     manager_username = 'topicmanager'
@@ -5281,7 +5469,9 @@ class DeleteStoryDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5331,7 +5521,7 @@ class DeleteStoryDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
     def test_topic_manager_can_delete_story(self) -> None:
-        self.signup(self.manager_email, self.manager_username)
+        self.create_user(self.manager_email, self.manager_username)
         self.set_topic_managers([self.manager_username], self.topic_id)
 
         self.login(self.manager_email)
@@ -5341,7 +5531,7 @@ class DeleteStoryDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
     def test_normal_user_cannot_delete_story(self) -> None:
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.viewer_email, self.viewer_username)
 
         self.login(self.viewer_email)
         with self.swap(self, 'testapp', self.mock_testapp):
@@ -5361,7 +5551,7 @@ class DeleteStoryDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class AccessTopicsAndSkillsDashboardDecoratorTests(test_utils.GenericTestBase):
+class AccessTopicsAndSkillsDashboardDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_access_topics_and_skills_dashboard."""
 
     manager_username = 'topicmanager'
@@ -5382,9 +5572,11 @@ class AccessTopicsAndSkillsDashboardDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.manager_email, self.manager_username)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.manager_email, self.manager_username)
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5437,7 +5629,7 @@ class AccessTopicsAndSkillsDashboardDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class AddStoryToTopicTests(test_utils.GenericTestBase):
+class AddStoryToTopicTests(AclDecoratorsTestBase):
     """Tests for decorator can_add_new_story_to_topic."""
 
     manager_username = 'topicmanager'
@@ -5458,9 +5650,11 @@ class AddStoryToTopicTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.manager_email, self.manager_username)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.manager_email, self.manager_username)
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -5542,7 +5736,7 @@ class AddStoryToTopicTests(test_utils.GenericTestBase):
         )
 
 
-class StoryViewerAsLoggedInUserTests(test_utils.GenericTestBase):
+class StoryViewerAsLoggedInUserTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_story_viewer_page_as_logged_in_user."""
 
     user_email = 'user@example.com'
@@ -5579,13 +5773,15 @@ class StoryViewerAsLoggedInUserTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         story_data_url = (
             '/mock_story_data/<classroom_url_fragment>/'
@@ -5765,7 +5961,7 @@ class StoryViewerAsLoggedInUserTests(test_utils.GenericTestBase):
             )
 
 
-class StoryViewerTests(test_utils.GenericTestBase):
+class StoryViewerTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_story_viewer_page."""
 
     banned_user = 'banneduser'
@@ -5800,12 +5996,14 @@ class StoryViewerTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         story_data_url = (
             '/mock_story_data/<classroom_url_fragment>/'
@@ -5980,7 +6178,7 @@ class StoryViewerTests(test_utils.GenericTestBase):
             )
 
 
-class SubtopicViewerTests(test_utils.GenericTestBase):
+class SubtopicViewerTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_subtopic_viewer_page."""
 
     banned_user = 'banneduser'
@@ -6021,12 +6219,14 @@ class SubtopicViewerTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         subtopic_data_url = (
             '/mock_subtopic_data/<classroom_url_fragment>/'
@@ -6312,7 +6512,7 @@ class SubtopicViewerTests(test_utils.GenericTestBase):
             )
 
 
-class TopicViewerTests(test_utils.GenericTestBase):
+class TopicViewerTests(AclDecoratorsTestBase):
     """Tests for decorator can_access_topic_viewer_page."""
 
     banned_user = 'banneduser'
@@ -6345,12 +6545,14 @@ class TopicViewerTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
         topic_data_url = (
             '/mock_topic_data/<classroom_url_fragment>/<topic_url_fragment>'
@@ -6441,7 +6643,7 @@ class TopicViewerTests(test_utils.GenericTestBase):
             )
 
 
-class CreateSkillTests(test_utils.GenericTestBase):
+class CreateSkillTests(AclDecoratorsTestBase):
     """Tests for decorator can_create_skill."""
 
     banned_user = 'banneduser'
@@ -6459,12 +6661,14 @@ class CreateSkillTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.admin = user_services.get_user_actions_info(self.admin_id)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(self.banned_user_email, self.banned_user)
         self.mark_user_banned(self.banned_user)
 
         self.mock_testapp = webtest.TestApp(
@@ -6503,7 +6707,7 @@ class CreateSkillTests(test_utils.GenericTestBase):
         )
 
 
-class ManageQuestionSkillStatusTests(test_utils.GenericTestBase):
+class ManageQuestionSkillStatusTests(AclDecoratorsTestBase):
     """Tests for decorator can_manage_question_skill_status."""
 
     viewer_username = 'viewer'
@@ -6522,8 +6726,10 @@ class ManageQuestionSkillStatusTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
 
@@ -6584,7 +6790,7 @@ class ManageQuestionSkillStatusTests(test_utils.GenericTestBase):
         )
 
 
-class CreateTopicTests(test_utils.GenericTestBase):
+class CreateTopicTests(AclDecoratorsTestBase):
     """Tests for decorator can_create_topic."""
 
     banned_user = 'banneduser'
@@ -6602,8 +6808,10 @@ class CreateTopicTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.banned_user_email, self.banned_user)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.mark_user_banned(self.banned_user)
 
@@ -6642,7 +6850,7 @@ class CreateTopicTests(test_utils.GenericTestBase):
         )
 
 
-class ManageRightsForTopicTests(test_utils.GenericTestBase):
+class ManageRightsForTopicTests(AclDecoratorsTestBase):
     """Tests for decorator can_manage_rights_for_topic."""
 
     banned_user = 'banneduser'
@@ -6661,8 +6869,10 @@ class ManageRightsForTopicTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.banned_user_email, self.banned_user)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.mark_user_banned(self.banned_user)
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -6709,7 +6919,7 @@ class ManageRightsForTopicTests(test_utils.GenericTestBase):
         )
 
 
-class ChangeTopicPublicationStatusTests(test_utils.GenericTestBase):
+class ChangeTopicPublicationStatusTests(AclDecoratorsTestBase):
     """Tests for decorator can_change_topic_publication_status."""
 
     banned_user = 'banneduser'
@@ -6727,8 +6937,10 @@ class ChangeTopicPublicationStatusTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.banned_user_email, self.banned_user)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.banned_user_email, self.banned_user)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.mark_user_banned(self.banned_user)
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -6789,7 +7001,7 @@ class ChangeTopicPublicationStatusTests(test_utils.GenericTestBase):
         )
 
 
-class PerformTasksInTaskqueueTests(test_utils.GenericTestBase):
+class PerformTasksInTaskqueueTests(AclDecoratorsTestBase):
     """Tests for decorator can_perform_tasks_in_taskqueue."""
 
     viewer_username = 'viewer'
@@ -6807,8 +7019,10 @@ class PerformTasksInTaskqueueTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
 
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -6849,7 +7063,7 @@ class PerformTasksInTaskqueueTests(test_utils.GenericTestBase):
             )
 
 
-class PerformCronTaskTests(test_utils.GenericTestBase):
+class PerformCronTaskTests(AclDecoratorsTestBase):
     """Tests for decorator can_perform_cron_tasks."""
 
     viewer_username = 'viewer'
@@ -6867,9 +7081,11 @@ class PerformCronTaskTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(self.viewer_email, self.viewer_username)
 
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -6905,7 +7121,7 @@ class PerformCronTaskTests(test_utils.GenericTestBase):
             )
 
 
-class EditSkillDecoratorTests(test_utils.GenericTestBase):
+class EditSkillDecoratorTests(AclDecoratorsTestBase):
     """Tests permissions for accessing the skill editor."""
 
     manager_username = 'topicmanager'
@@ -6926,9 +7142,11 @@ class EditSkillDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.manager_email, self.manager_username)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.manager_email, self.manager_username)
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -6987,7 +7205,7 @@ class EditSkillDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class DeleteSkillDecoratorTests(test_utils.GenericTestBase):
+class DeleteSkillDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_delete_skill."""
 
     viewer_username = 'viewer'
@@ -7006,8 +7224,10 @@ class DeleteSkillDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.viewer_email, self.viewer_username)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.viewer_email, self.viewer_username)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
         self.mock_testapp = webtest.TestApp(
@@ -7039,7 +7259,7 @@ class DeleteSkillDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class EditQuestionDecoratorTests(test_utils.GenericTestBase):
+class EditQuestionDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_edit_question."""
 
     question_id = 'question_id'
@@ -7062,12 +7282,16 @@ class EditQuestionDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.TOPIC_MANAGER_EMAIL, self.TOPIC_MANAGER_USERNAME)
-        self.signup(self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME)
-        self.signup(self.user_a_email, self.user_a)
-        self.signup(self.user_b_email, self.user_b)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.TOPIC_MANAGER_EMAIL, self.TOPIC_MANAGER_USERNAME)
+        self.create_user(
+            self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME
+        )
+        self.create_user(self.user_a_email, self.user_a)
+        self.create_user(self.user_b_email, self.user_b)
 
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.set_question_admins([self.QUESTION_ADMIN_USERNAME])
@@ -7200,7 +7424,7 @@ class EditQuestionDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class ViewQuestionEditorDecoratorTests(test_utils.GenericTestBase):
+class ViewQuestionEditorDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_view_question_editor."""
 
     question_id = 'question_id'
@@ -7224,10 +7448,12 @@ class ViewQuestionEditorDecoratorTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
 
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.user_a_email, self.user_a)
-        self.signup(self.user_b_email, self.user_b)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.user_a_email, self.user_a)
+        self.create_user(self.user_b_email, self.user_b)
 
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
@@ -7315,7 +7541,7 @@ class ViewQuestionEditorDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class DeleteQuestionDecoratorTests(test_utils.GenericTestBase):
+class DeleteQuestionDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_delete_question."""
 
     question_id = 'question_id'
@@ -7339,11 +7565,15 @@ class DeleteQuestionDecoratorTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super().setUp()
 
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME)
-        self.signup(self.TOPIC_MANAGER_EMAIL, self.TOPIC_MANAGER_USERNAME)
-        self.signup(self.user_a_email, self.user_a)
-        self.signup(self.user_b_email, self.user_b)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(
+            self.QUESTION_ADMIN_EMAIL, self.QUESTION_ADMIN_USERNAME
+        )
+        self.create_user(self.TOPIC_MANAGER_EMAIL, self.TOPIC_MANAGER_USERNAME)
+        self.create_user(self.user_a_email, self.user_a)
+        self.create_user(self.user_b_email, self.user_b)
 
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
@@ -7417,7 +7647,7 @@ class DeleteQuestionDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class PlayQuestionDecoratorTests(test_utils.GenericTestBase):
+class PlayQuestionDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_play_question."""
 
     question_id = 'question_id'
@@ -7436,7 +7666,7 @@ class PlayQuestionDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.mock_testapp = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -7465,7 +7695,7 @@ class PlayQuestionDecoratorTests(test_utils.GenericTestBase):
             self.assertEqual(response['question_id'], self.question_id)
 
 
-class PlayEntityDecoratorTests(test_utils.GenericTestBase):
+class PlayEntityDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_play_entity."""
 
     user_email = 'user@example.com'
@@ -7490,9 +7720,11 @@ class PlayEntityDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.owner = user_services.get_user_actions_info(self.owner_id)
@@ -7585,7 +7817,7 @@ class PlayEntityDecoratorTests(test_utils.GenericTestBase):
             )
 
 
-class EditEntityDecoratorTests(test_utils.GenericTestBase):
+class EditEntityDecoratorTests(AclDecoratorsTestBase):
     """Tests the decorator can_edit_entity."""
 
     username = 'banneduser'
@@ -7610,11 +7842,13 @@ class EditEntityDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
-        self.signup(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.BLOG_ADMIN_EMAIL, self.BLOG_ADMIN_USERNAME)
         self.add_user_role(self.BLOG_ADMIN_USERNAME, feconf.ROLE_ID_BLOG_ADMIN)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -7869,7 +8103,7 @@ class EditEntityDecoratorTests(test_utils.GenericTestBase):
             )
 
 
-class SaveExplorationTests(test_utils.GenericTestBase):
+class SaveExplorationTests(AclDecoratorsTestBase):
     """Tests for can_save_exploration decorator."""
 
     role = rights_domain.ROLE_VOICE_ARTIST
@@ -7896,13 +8130,17 @@ class SaveExplorationTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
-        self.signup(self.banned_user_email, self.banned_username)
-        self.signup(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
-        self.signup(self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.MODERATOR_EMAIL, self.MODERATOR_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
+        self.create_user(self.banned_user_email, self.banned_username)
+        self.create_user(self.VOICE_ARTIST_EMAIL, self.VOICE_ARTIST_USERNAME)
+        self.create_user(
+            self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME
+        )
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.voice_artist_id = self.get_user_id_from_email(
             self.VOICE_ARTIST_EMAIL
@@ -8006,7 +8244,7 @@ class SaveExplorationTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class DecoratorForUpdatingSuggestionTests(test_utils.GenericTestBase):
+class DecoratorForUpdatingSuggestionTests(AclDecoratorsTestBase):
     """Tests for can_update_suggestion decorator."""
 
     curriculum_admin_username = 'adn'
@@ -8044,11 +8282,13 @@ class DecoratorForUpdatingSuggestionTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.author_email, self.author_username)
-        self.signup(self.user_email, self.username)
-        self.signup(self.curriculum_admin_email, self.curriculum_admin_username)
-        self.signup(self.hi_language_reviewer, 'reviewer1')
-        self.signup(self.en_language_reviewer, 'reviewer2')
+        self.create_user(self.author_email, self.author_username)
+        self.create_user(self.user_email, self.username)
+        self.create_user(
+            self.curriculum_admin_email, self.curriculum_admin_username
+        )
+        self.create_user(self.hi_language_reviewer, 'reviewer1')
+        self.create_user(self.en_language_reviewer, 'reviewer2')
         self.author_id = self.get_user_id_from_email(self.author_email)
         self.admin_id = self.get_user_id_from_email(self.curriculum_admin_email)
         self.hi_language_reviewer_id = self.get_user_id_from_email(
@@ -8410,7 +8650,7 @@ class DecoratorForUpdatingSuggestionTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class OppiaAndroidDecoratorTest(test_utils.GenericTestBase):
+class OppiaAndroidDecoratorTest(AclDecoratorsTestBase):
     """Tests for is_from_oppia_android decorator."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -8625,7 +8865,7 @@ class OppiaAndroidDecoratorTest(test_utils.GenericTestBase):
             )
 
 
-class CanAccessClassroomAdminPageDecoratorTests(test_utils.GenericTestBase):
+class CanAccessClassroomAdminPageDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_classroom_admin_page decorator."""
 
     username = 'user'
@@ -8643,8 +8883,10 @@ class CanAccessClassroomAdminPageDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.CLASSROOM_ADMIN_EMAIL, self.CLASSROOM_ADMIN_USERNAME)
+        self.create_user(self.user_email, self.username)
+        self.create_user(
+            self.CLASSROOM_ADMIN_EMAIL, self.CLASSROOM_ADMIN_USERNAME
+        )
 
         self.add_user_role(
             self.CLASSROOM_ADMIN_USERNAME, feconf.ROLE_ID_CURRICULUM_ADMIN
@@ -8690,7 +8932,7 @@ class CanAccessClassroomAdminPageDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class CanAccessVoiceoverAdminPageDecoratorTests(test_utils.GenericTestBase):
+class CanAccessVoiceoverAdminPageDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_voiceover_admin_page decorator."""
 
     username = 'user'
@@ -8708,8 +8950,10 @@ class CanAccessVoiceoverAdminPageDecoratorTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.user_email, self.username)
-        self.signup(self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME)
+        self.create_user(self.user_email, self.username)
+        self.create_user(
+            self.VOICEOVER_ADMIN_EMAIL, self.VOICEOVER_ADMIN_USERNAME
+        )
 
         self.add_user_role(
             self.VOICEOVER_ADMIN_USERNAME, feconf.ROLE_ID_VOICEOVER_ADMIN
@@ -8755,7 +8999,7 @@ class CanAccessVoiceoverAdminPageDecoratorTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class IsFromOppiaAndroidBuildDecoratorTests(test_utils.GenericTestBase):
+class IsFromOppiaAndroidBuildDecoratorTests(AclDecoratorsTestBase):
     """Tests for is_from_oppia_android_build decorator."""
 
     user_email = 'user@example.com'
@@ -8841,7 +9085,7 @@ class IsFromOppiaAndroidBuildDecoratorTests(test_utils.GenericTestBase):
 
 
 class CanAccessTechnicalFeedbackDashboardPageDecoratorTests(
-    test_utils.GenericTestBase
+    AclDecoratorsTestBase
 ):
     """Tests for can_access_technical_feedback_dashboard decorator."""
 
@@ -8861,10 +9105,12 @@ class CanAccessTechnicalFeedbackDashboardPageDecoratorTests(
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
 
-        self.signup(self.TECH_LEAD_EMAIL, self.TECH_LEAD_USERNAME)
+        self.create_user(self.TECH_LEAD_EMAIL, self.TECH_LEAD_USERNAME)
 
         self.add_user_role(
             self.TECH_LEAD_USERNAME,
@@ -8938,9 +9184,7 @@ class CanAccessTechnicalFeedbackDashboardPageDecoratorTests(
         self.logout()
 
 
-class CanAccessPlatformFeedbackReportsDecoratorTests(
-    test_utils.GenericTestBase
-):
+class CanAccessPlatformFeedbackReportsDecoratorTests(AclDecoratorsTestBase):
     """Tests for can_access_platform_feedback_reports decorator."""
 
     username = 'user'
@@ -8973,13 +9217,15 @@ class CanAccessPlatformFeedbackReportsDecoratorTests(
     def setUp(self) -> None:
         super().setUp()
         self.system_email_address = 'system@example.com'
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.system_email_address, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.user_email, self.username)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.system_email_address, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.user_email, self.username)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 
-        self.signup(self.TECH_LEAD_EMAIL, self.TECH_LEAD_USERNAME)
+        self.create_user(self.TECH_LEAD_EMAIL, self.TECH_LEAD_USERNAME)
 
         self.add_user_role(
             self.TECH_LEAD_USERNAME,
