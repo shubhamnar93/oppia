@@ -358,6 +358,7 @@ class UserSettingsModelTest(test_utils.GenericTestBase):
         }
         self.assertEqual(expected_user_data, user_data)
 
+    @test_utils.scalability_test
     def test_get_new_id_under_normal_behaviour_returns_unique_ids(self) -> None:
         ids: Set[str] = set()
         for _ in range(100):
@@ -3452,6 +3453,7 @@ class PseudonymizedUserModelTests(test_utils.GenericTestBase):
             },
         )
 
+    @test_utils.scalability_test
     def test_get_new_id_normal_behaviour_returns_unique_ids(self) -> None:
         ids: Set[str] = set()
         for _ in range(100):

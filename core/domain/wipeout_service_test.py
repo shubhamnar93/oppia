@@ -2674,6 +2674,7 @@ class WipeoutServiceDeleteFeedbackModelsTests(test_utils.GenericTestBase):
             feedback_mappings[self.FEEDBACK_1_ID],
         )
 
+    @test_utils.scalability_test
     def test_multiple_feedbacks_are_pseudonymized(self) -> None:
         feedback_thread_models = []
         for i in range(self.NUMBER_OF_MODELS):
@@ -6069,6 +6070,7 @@ class WipeoutServiceDeleteBlogPostModelsTests(test_utils.GenericTestBase):
         )
         self.assertTrue(self.user_1_id not in blog_post_rights_model.editor_ids)
 
+    @test_utils.scalability_test
     def test_multiple_blog_post_models_are_pseudonymized(self) -> None:
         blog_post_models_list = []
         for i in range(self.NUMBER_OF_MODELS):
