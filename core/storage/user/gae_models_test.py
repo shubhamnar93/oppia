@@ -22,7 +22,7 @@ import datetime
 import types
 
 from core import feconf, utils
-from core.domain import exp_domain, exp_services
+from core.domain import exp_domain, exp_services, user_services
 from core.platform import models
 from core.tests import test_utils
 
@@ -37,7 +37,68 @@ base_models, user_models = models.Registry.import_models(
 )
 
 
-class UserSettingsModelTest(test_utils.GenericTestBase):
+def _create_user(
+    test_case: test_utils.GenericTestBase, email: str, username: str
+) -> str:
+    """Creates a user directly, bypassing the sign-up web flow.
+
+    The sign-up flow renders and submits web pages and fetches an avatar, all
+    of which make tests slower without exercising any storage model behaviour.
+    The models only need the user to exist with a username and an up-to-date
+    terms agreement, so those are set directly here.
+
+    Args:
+        test_case: GenericTestBase. The test case creating the user.
+        email: str. The email of the user.
+        username: str. The username of the user.
+
+    Returns:
+        str. The user ID of the newly created user.
+    """
+    user_settings = user_services.create_new_user(
+        test_case.get_auth_id_from_email(email), email
+    )
+    user_settings.username = username
+    # Web handlers treat accounts without an up-to-date terms agreement as
+    # partially logged in and block them, so record the agreement.
+    user_settings.last_agreed_to_terms = utils.get_current_utc_datetime()
+    # The sign-up flow logs the user in and records this, which prevents the
+    # first handler request from writing a redundant login timestamp.
+    user_settings.last_logged_in = utils.get_current_utc_datetime()
+    user_services.save_user_settings(user_settings)
+    return user_settings.user_id
+
+
+class UserModelsTestsBase(test_utils.GenericTestBase):
+    """Base class for the user storage model tests.
+
+    None of these tests depend on the default super admin, so we skip creating
+    it: every creation runs a full sign-up, which is slow and untested here.
+    """
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER: bool = False
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The default super admin sign-up used to log the user out as a side
+        # effect. Since we skip that sign-up, reset the login state explicitly
+        # so that tests always start as guests.
+        self.logout()
+
+    def create_user(self, email: str, username: str) -> str:
+        """Creates a user directly, bypassing the sign-up web flow.
+
+        Args:
+            email: str. The email of the user.
+            username: str. The username of the user.
+
+        Returns:
+            str. The user ID of the newly created user.
+        """
+        return _create_user(self, email, username)
+
+
+class UserSettingsModelTest(UserModelsTestsBase):
     """Tests for UserSettingsModel class."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -400,7 +461,7 @@ class UserSettingsModelTest(test_utils.GenericTestBase):
             user_models.UserSettingsModel.get_new_id('exploration')
 
 
-class CompletedActivitiesModelTests(test_utils.GenericTestBase):
+class CompletedActivitiesModelTests(UserModelsTestsBase):
     """Tests for the CompletedActivitiesModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -510,7 +571,7 @@ class CompletedActivitiesModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class IncompleteActivitiesModelTests(test_utils.GenericTestBase):
+class IncompleteActivitiesModelTests(UserModelsTestsBase):
     """Tests for the IncompleteActivitiesModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -622,7 +683,7 @@ class IncompleteActivitiesModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class LearnerGoalsModelTests(test_utils.GenericTestBase):
+class LearnerGoalsModelTests(UserModelsTestsBase):
     """Tests for the LearnerGoalsModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -715,7 +776,7 @@ class LearnerGoalsModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class ExpUserLastPlaythroughModelTest(test_utils.GenericTestBase):
+class ExpUserLastPlaythroughModelTest(UserModelsTestsBase):
     """Tests for ExpUserLastPlaythroughModel class."""
 
     NONEXISTENT_USER_ID: Final = 'user_id_0'
@@ -894,7 +955,7 @@ class ExpUserLastPlaythroughModelTest(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class LearnerPlaylistModelTests(test_utils.GenericTestBase):
+class LearnerPlaylistModelTests(UserModelsTestsBase):
     """Tests for the LearnerPlaylistModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -990,7 +1051,7 @@ class LearnerPlaylistModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class UserContributionsModelTests(test_utils.GenericTestBase):
+class UserContributionsModelTests(UserModelsTestsBase):
     """Tests for the UserContributionsModel class."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1007,9 +1068,9 @@ class UserContributionsModelTests(test_utils.GenericTestBase):
         super().setUp()
         # User A has no created explorations, one edited exploration.
         # User B has two created and edited explorations.
-        self.signup(self.USER_A_EMAIL, self.USER_A_USERNAME)
+        self.create_user(self.USER_A_EMAIL, self.USER_A_USERNAME)
         self.user_a_id = self.get_user_id_from_email(self.USER_A_EMAIL)
-        self.signup(self.USER_B_EMAIL, self.USER_B_USERNAME)
+        self.create_user(self.USER_B_EMAIL, self.USER_B_USERNAME)
         self.user_b_id = self.get_user_id_from_email(self.USER_B_EMAIL)
 
         # Note that creating an exploration counts as editing it.
@@ -1137,7 +1198,7 @@ class UserContributionsModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class UserEmailPreferencesModelTests(test_utils.GenericTestBase):
+class UserEmailPreferencesModelTests(UserModelsTestsBase):
     """Tests for the UserEmailPreferencesModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1256,7 +1317,7 @@ class UserEmailPreferencesModelTests(test_utils.GenericTestBase):
         self.assertFalse(user_data)
 
 
-class UserSubscriptionsModelTests(test_utils.GenericTestBase):
+class UserSubscriptionsModelTests(UserModelsTestsBase):
     """Tests for UserSubscriptionsModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1470,7 +1531,7 @@ class UserSubscriptionsModelTests(test_utils.GenericTestBase):
         self.assertEqual({}, user_data)
 
 
-class UserSubscribersModelTests(test_utils.GenericTestBase):
+class UserSubscribersModelTests(UserModelsTestsBase):
     """Tests for UserSubscribersModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1561,7 +1622,7 @@ class UserSubscribersModelTests(test_utils.GenericTestBase):
         )
 
 
-class UserRecentChangesBatchModelTests(test_utils.GenericTestBase):
+class UserRecentChangesBatchModelTests(UserModelsTestsBase):
     """Tests for the UserRecentChangesBatchModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1632,7 +1693,7 @@ class UserRecentChangesBatchModelTests(test_utils.GenericTestBase):
         )
 
 
-class UserStatsModelTest(test_utils.GenericTestBase):
+class UserStatsModelTest(UserModelsTestsBase):
     """Tests for the UserStatsModel class."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -1795,7 +1856,7 @@ class UserStatsModelTest(test_utils.GenericTestBase):
         self.assertEqual(user_data, test_data)
 
 
-class ExplorationUserDataModelTest(test_utils.GenericTestBase):
+class ExplorationUserDataModelTest(UserModelsTestsBase):
     """Tests for the ExplorationUserDataModel class."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -2099,7 +2160,7 @@ class ExplorationUserDataModelTest(test_utils.GenericTestBase):
         self.assertDictEqual(expected_data, user_data)
 
 
-class CollectionProgressModelTests(test_utils.GenericTestBase):
+class CollectionProgressModelTests(UserModelsTestsBase):
     """Tests for CollectionProgressModel."""
 
     NONEXISTENT_USER_ID: Final = 'user_id_x'
@@ -2313,7 +2374,7 @@ class CollectionProgressModelTests(test_utils.GenericTestBase):
         self.assertEqual(expected_data, user_data)
 
 
-class StoryProgressModelTests(test_utils.GenericTestBase):
+class StoryProgressModelTests(UserModelsTestsBase):
     """Tests for StoryProgressModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -2496,7 +2557,7 @@ class StoryProgressModelTests(test_utils.GenericTestBase):
         )
 
 
-class UserGroupModelTests(test_utils.GenericTestBase):
+class UserGroupModelTests(UserModelsTestsBase):
     """Tests for UserGroupModel."""
 
     USER_1_ID: Final = 'user_1_id'
@@ -2588,7 +2649,7 @@ class UserGroupModelTests(test_utils.GenericTestBase):
         self.assertEqual(user_data[user_data_keys[1]], expected_data_for_key_2)
 
 
-class UserSkillMasteryModelTests(test_utils.GenericTestBase):
+class UserSkillMasteryModelTests(UserModelsTestsBase):
     """Tests for UserSkillMasteryModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -2758,7 +2819,7 @@ class UserSkillMasteryModelTests(test_utils.GenericTestBase):
         self.assertEqual(user_data, test_data)
 
 
-class UserContributionProficiencyModelTests(test_utils.GenericTestBase):
+class UserContributionProficiencyModelTests(UserModelsTestsBase):
     """Tests for UserContributionProficiencyModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -3058,7 +3119,7 @@ class UserContributionProficiencyModelTests(test_utils.GenericTestBase):
         self.assertEqual(score_categories, [])
 
 
-class UserContributionRightsModelTests(test_utils.GenericTestBase):
+class UserContributionRightsModelTests(UserModelsTestsBase):
     """Tests for UserContributionRightsModel."""
 
     USER_ID_1: Final = 'id_1'
@@ -3283,7 +3344,7 @@ class UserContributionRightsModelTests(test_utils.GenericTestBase):
         )
 
 
-class PendingDeletionRequestModelTests(test_utils.GenericTestBase):
+class PendingDeletionRequestModelTests(UserModelsTestsBase):
     """Tests for PendingDeletionRequestModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -3366,7 +3427,7 @@ class PendingDeletionRequestModelTests(test_utils.GenericTestBase):
         )
 
 
-class DeletedUserModelTests(test_utils.GenericTestBase):
+class DeletedUserModelTests(UserModelsTestsBase):
     """Tests for DeletedUserModel."""
 
     NONEXISTENT_USER_ID: Final = 'id_x'
@@ -3411,7 +3472,7 @@ class DeletedUserModelTests(test_utils.GenericTestBase):
         )
 
 
-class PseudonymizedUserModelTests(test_utils.GenericTestBase):
+class PseudonymizedUserModelTests(UserModelsTestsBase):
     """Tests for PseudonymizedUserModel."""
 
     def test_get_deletion_policy(self) -> None:
@@ -3479,7 +3540,7 @@ class PseudonymizedUserModelTests(test_utils.GenericTestBase):
             user_models.PseudonymizedUserModel.get_new_id('exploration')
 
 
-class DeletedUsernameModelTests(test_utils.GenericTestBase):
+class DeletedUsernameModelTests(UserModelsTestsBase):
     """Tests for DeletedUsernameModel."""
 
     def test_get_deletion_policy(self) -> None:
@@ -3505,7 +3566,7 @@ class DeletedUsernameModelTests(test_utils.GenericTestBase):
         )
 
 
-class LearnerGroupsUserModelTests(test_utils.GenericTestBase):
+class LearnerGroupsUserModelTests(UserModelsTestsBase):
     """Tests for LearnerGroupsUserModel."""
 
     USER_ID_1: Final = 'id_1'
@@ -3694,7 +3755,7 @@ class LearnerGroupsUserModelTests(test_utils.GenericTestBase):
         self.assertEqual(user_data, expected_data)
 
 
-class PinnedOpportunityModelTest(test_utils.GenericTestBase):
+class PinnedOpportunityModelTest(UserModelsTestsBase):
     """Tests for the PinnedOpportunityModel class."""
 
     def setUp(self) -> None:

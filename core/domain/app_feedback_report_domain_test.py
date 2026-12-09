@@ -151,7 +151,24 @@ REPORT_JSON: app_feedback_report_domain.AndroidFeedbackReportDict = {
 }
 
 
-class AppFeedbackReportDomainTests(test_utils.GenericTestBase):
+class AppFeedbackReportDomainTestsBase(test_utils.GenericTestBase):
+    """Base class for the app feedback report domain tests.
+
+    None of these tests depend on the default super admin, so we skip creating
+    it: every creation runs a full sign-up, which is slow and untested here.
+    """
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER: bool = False
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The default super admin sign-up used to log the user out as a side
+        # effect. Since we skip that sign-up, reset the login state explicitly
+        # so that tests always start as guests.
+        self.logout()
+
+
+class AppFeedbackReportDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -696,7 +713,7 @@ class AppFeedbackReportDomainTests(test_utils.GenericTestBase):
             report_obj.validate()
 
 
-class UserSuppliedFeedbackDomainTests(test_utils.GenericTestBase):
+class UserSuppliedFeedbackDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -845,7 +862,7 @@ class UserSuppliedFeedbackDomainTests(test_utils.GenericTestBase):
             feedback_obj.validate()
 
 
-class DeviceSystemContextDomainTests(test_utils.GenericTestBase):
+class DeviceSystemContextDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -873,7 +890,7 @@ class DeviceSystemContextDomainTests(test_utils.GenericTestBase):
             self.device_system_context.validate()
 
 
-class AndroidDeviceSystemContextTests(test_utils.GenericTestBase):
+class AndroidDeviceSystemContextTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1114,7 +1131,7 @@ class AndroidDeviceSystemContextTests(test_utils.GenericTestBase):
             context_obj.validate()
 
 
-class EntryPointDomainTests(test_utils.GenericTestBase):
+class EntryPointDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1141,7 +1158,7 @@ class EntryPointDomainTests(test_utils.GenericTestBase):
             self.entry_point.validate()
 
 
-class NavigationDrawerEntryPointDomainTests(test_utils.GenericTestBase):
+class NavigationDrawerEntryPointDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1188,7 +1205,7 @@ class NavigationDrawerEntryPointDomainTests(test_utils.GenericTestBase):
             self.entry_point.validate()
 
 
-class LessonPlayerEntryPointDomainTests(test_utils.GenericTestBase):
+class LessonPlayerEntryPointDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1340,7 +1357,7 @@ class LessonPlayerEntryPointDomainTests(test_utils.GenericTestBase):
             entry_point_obj.validate()
 
 
-class StudyGuideEntryPointDomainTests(test_utils.GenericTestBase):
+class StudyGuideEntryPointDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1426,7 +1443,7 @@ class StudyGuideEntryPointDomainTests(test_utils.GenericTestBase):
             entry_point_obj.validate()
 
 
-class CrashEntryPointDomainTests(test_utils.GenericTestBase):
+class CrashEntryPointDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1469,7 +1486,7 @@ class CrashEntryPointDomainTests(test_utils.GenericTestBase):
             self.entry_point.validate()
 
 
-class AppContextDomainTests(test_utils.GenericTestBase):
+class AppContextDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1500,7 +1517,7 @@ class AppContextDomainTests(test_utils.GenericTestBase):
             self.app_context.validate()
 
 
-class AndroidAppContextDomainTests(test_utils.GenericTestBase):
+class AndroidAppContextDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1670,7 +1687,7 @@ class AndroidAppContextDomainTests(test_utils.GenericTestBase):
             app_context_obj.validate()
 
 
-class AppFeedbackReportTicketDomainTests(test_utils.GenericTestBase):
+class AppFeedbackReportTicketDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -1888,7 +1905,7 @@ class AppFeedbackReportTicketDomainTests(test_utils.GenericTestBase):
             ticket_obj.validate()
 
 
-class AppFeedbackReportDailyStatsDomainTests(test_utils.GenericTestBase):
+class AppFeedbackReportDailyStatsDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()
@@ -2109,7 +2126,9 @@ class AppFeedbackReportDailyStatsDomainTests(test_utils.GenericTestBase):
             stats_obj.validate()
 
 
-class ReportStatsParameterValueCountsDomainTests(test_utils.GenericTestBase):
+class ReportStatsParameterValueCountsDomainTests(
+    AppFeedbackReportDomainTestsBase
+):
 
     def test_to_dict(self) -> None:
         counts_obj = app_feedback_report_domain.ReportStatsParameterValueCounts(
@@ -2163,7 +2182,7 @@ class ReportStatsParameterValueCountsDomainTests(test_utils.GenericTestBase):
             counts_obj.validate()
 
 
-class AppFeedbackReportFilterDomainTests(test_utils.GenericTestBase):
+class AppFeedbackReportFilterDomainTests(AppFeedbackReportDomainTestsBase):
 
     def setUp(self) -> None:
         super().setUp()

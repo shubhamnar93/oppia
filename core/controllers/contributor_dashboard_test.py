@@ -59,13 +59,99 @@ opportunity_models, suggestion_models = models.Registry.import_models(
 )
 
 
-class ContributionOpportunitiesHandlerTest(test_utils.GenericTestBase):
+def _create_user(
+    test_case: test_utils.GenericTestBase, email: str, username: str
+) -> str:
+    """Creates a user directly, bypassing the sign-up web flow.
+
+    The sign-up flow renders and submits web pages and fetches an avatar, all
+    of which make tests slower without exercising any contributor dashboard
+    behaviour. The handlers only need the user to exist with a username and an
+    up-to-date terms agreement, so those are set directly here.
+
+    Args:
+        test_case: GenericTestBase. The test case creating the user.
+        email: str. The email of the user.
+        username: str. The username of the user.
+
+    Returns:
+        str. The user ID of the newly created user.
+    """
+    user_settings = user_services.create_new_user(
+        test_case.get_auth_id_from_email(email), email
+    )
+    user_settings.username = username
+    # Web handlers treat accounts without an up-to-date terms agreement as
+    # partially logged in and block them, so record the agreement.
+    user_settings.last_agreed_to_terms = utils.get_current_utc_datetime()
+    # The sign-up flow logs the user in and records this, which prevents the
+    # first handler request from writing a redundant login timestamp.
+    user_settings.last_logged_in = utils.get_current_utc_datetime()
+    user_services.save_user_settings(user_settings)
+    return user_settings.user_id
+
+
+def _add_user_role(username: str, user_role: str) -> None:
+    """Assigns a role to the given user directly, bypassing the admin handler.
+
+    Args:
+        username: str. The username of the user.
+        user_role: str. The role to assign.
+    """
+    user_id = user_services.get_user_id_from_username(username)
+    assert user_id is not None
+    user_services.add_user_role(user_id, user_role)
+
+
+class ContributorDashboardTestsBase(test_utils.GenericTestBase):
+    """Base class for the contributor dashboard controller tests.
+
+    None of these tests depend on the default super admin, so we skip creating
+    it: every creation runs a full sign-up, which is slow and untested here.
+    Roles are applied directly through the domain services instead of the admin
+    HTTP handlers, which also avoids the extra web requests.
+    """
+
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER: bool = False
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The default super admin sign-up used to log the user out as a side
+        # effect. Since we skip that sign-up, reset the login state explicitly
+        # so that tests always start as guests.
+        self.logout()
+
+    def create_user(self, email: str, username: str) -> str:
+        """Creates a user directly, bypassing the sign-up web flow.
+
+        Args:
+            email: str. The email of the user.
+            username: str. The username of the user.
+
+        Returns:
+            str. The user ID of the newly created user.
+        """
+        return _create_user(self, email, username)
+
+    def set_curriculum_admins(self, usernames: List[str]) -> None:
+        """Sets the role of the given users as CURRICULUM_ADMIN.
+
+        Args:
+            usernames: list(str). The usernames of the users.
+        """
+        for username in usernames:
+            _add_user_role(username, feconf.ROLE_ID_CURRICULUM_ADMIN)
+
+
+class ContributionOpportunitiesHandlerTest(ContributorDashboardTestsBase):
     """Unit test for the ContributionOpportunitiesHandler."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -1437,13 +1523,15 @@ class ContributionOpportunitiesHandlerTest(test_utils.GenericTestBase):
             )
 
 
-class TranslatableTextHandlerTest(test_utils.GenericTestBase):
+class TranslatableTextHandlerTest(ContributorDashboardTestsBase):
     """Unit test for the ContributionOpportunitiesHandler."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -1849,13 +1937,15 @@ class TranslatableTextHandlerTest(test_utils.GenericTestBase):
         self.assertEqual(output, expected_output)
 
 
-class MachineTranslationStateTextsHandlerTests(test_utils.GenericTestBase):
+class MachineTranslationStateTextsHandlerTests(ContributorDashboardTestsBase):
     """Tests for MachineTranslationStateTextsHandler"""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -2153,7 +2243,7 @@ class MachineTranslationStateTextsHandlerTests(test_utils.GenericTestBase):
         )
 
 
-class UserContributionRightsDataHandlerTest(test_utils.GenericTestBase):
+class UserContributionRightsDataHandlerTest(ContributorDashboardTestsBase):
     """Test for the UserContributionRightsDataHandler."""
 
     def test_guest_user_check_contribution_rights(self) -> None:
@@ -2171,7 +2261,7 @@ class UserContributionRightsDataHandlerTest(test_utils.GenericTestBase):
 
     def test_user_check_contribution_rights(self) -> None:
         user_email = 'user@example.com'
-        self.signup(user_email, 'user')
+        self.create_user(user_email, 'user')
         user_id = self.get_user_id_from_email(user_email)
         self.login(user_email)
 
@@ -2201,7 +2291,7 @@ class UserContributionRightsDataHandlerTest(test_utils.GenericTestBase):
 
     def test_can_suggest_questions_flag_in_response(self) -> None:
         user_email = 'user@example.com'
-        self.signup(user_email, 'user')
+        self.create_user(user_email, 'user')
         user_id = self.get_user_id_from_email(user_email)
         self.login(user_email)
 
@@ -2320,13 +2410,15 @@ class FeaturedTranslationLanguagesHandlerTest(test_utils.GenericTestBase):
         )
 
 
-class TranslatableTopicNamesHandlerTest(test_utils.GenericTestBase):
+class TranslatableTopicNamesHandlerTest(ContributorDashboardTestsBase):
     """Test for the TranslatableTopicNamesHandler."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -2369,13 +2461,17 @@ class TranslatableTopicNamesHandlerTest(test_utils.GenericTestBase):
         self.assertEqual(response, {'topic_names': ['topic']})
 
 
-class TranslatableTopicNamesPerClassroomHandlerTest(test_utils.GenericTestBase):
+class TranslatableTopicNamesPerClassroomHandlerTest(
+    ContributorDashboardTestsBase
+):
     """Test for the TranslatableTopicNamesByClassroomHandlerTest."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
 
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
@@ -2656,14 +2752,14 @@ class TranslatableTopicNamesPerClassroomHandlerTest(test_utils.GenericTestBase):
         self.assertItemsEqual(response, expected_response)
 
 
-class TranslationPreferenceHandlerTest(test_utils.GenericTestBase):
+class TranslationPreferenceHandlerTest(ContributorDashboardTestsBase):
     """Test for the TranslationPreferenceHandler."""
 
     def test_get_preferred_translation_language_when_user_is_logged_in(
         self,
     ) -> None:
         user_email = 'user@example.com'
-        self.signup(user_email, 'user')
+        self.create_user(user_email, 'user')
         self.login(user_email)
 
         response = self.get_json('/preferredtranslationlanguage')
@@ -2689,13 +2785,15 @@ class TranslationPreferenceHandlerTest(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
 
 
-class ContributorStatsSummariesHandlerTest(test_utils.GenericTestBase):
+class ContributorStatsSummariesHandlerTest(ContributorDashboardTestsBase):
     """Test for the ContributorStatsSummariesHandler."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
 
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
@@ -2954,14 +3052,16 @@ class ContributorStatsSummariesHandlerTest(test_utils.GenericTestBase):
         self.logout()
 
 
-class ContributorAllStatsSummariesHandlerTest(test_utils.GenericTestBase):
+class ContributorAllStatsSummariesHandlerTest(ContributorDashboardTestsBase):
     """Test for the ContributorAllStatsSummariesHandler."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
-        self.signup(self.NEW_USER_EMAIL, self.NEW_USER_USERNAME)
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.NEW_USER_EMAIL, self.NEW_USER_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
 
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.new_user_id = self.get_user_id_from_email(self.NEW_USER_EMAIL)
@@ -3252,12 +3352,14 @@ class ContributorAllStatsSummariesHandlerTest(test_utils.GenericTestBase):
         self.logout()
 
 
-class ContributionOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
+class ContributionOpportunitiesHandlerV2Test(ContributorDashboardTestsBase):
     """Unit test for the ContributionOpportunitiesHandlerV2."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.login(self.CURRICULUM_ADMIN_EMAIL)
@@ -3319,12 +3421,14 @@ class ContributionOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         )
 
 
-class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
+class ReviewableOpportunitiesHandlerV2Test(ContributorDashboardTestsBase):
     """Unit test for the ReviewableOpportunitiesHandlerV2."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.login(self.CURRICULUM_ADMIN_EMAIL)
@@ -3357,7 +3461,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         user_services.allow_user_to_review_translation_in_language(
             self.admin_id, 'hi'
         )
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
         change_dict: Dict[str, change_domain.AcceptableChangeDictTypes] = {
             'cmd': exp_domain.CMD_ADD_WRITTEN_TRANSLATION,
@@ -3398,8 +3502,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
             translation_counts={},
         ).put()
 
-        # The signup() helper temporarily logs in as the newly created user;
-        # ensure we are logged in as the reviewer when calling the handler.
+        # Ensure we are logged in as the reviewer when calling the handler.
         self.login(self.CURRICULUM_ADMIN_EMAIL)
 
         response = self.get_json(
@@ -3447,7 +3550,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         user_services.allow_user_to_review_translation_in_language(
             self.admin_id, 'hi'
         )
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
         change_dict: Dict[str, change_domain.AcceptableChangeDictTypes] = {
             'cmd': exp_domain.CMD_ADD_WRITTEN_TRANSLATION,
@@ -3529,7 +3632,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         user_services.allow_user_to_review_translation_in_language(
             self.admin_id, 'hi'
         )
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
         change_dict: Dict[str, change_domain.AcceptableChangeDictTypes] = {
             'cmd': exp_domain.CMD_ADD_WRITTEN_TRANSLATION,
@@ -3641,7 +3744,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         user_services.allow_user_to_review_translation_in_language(
             self.admin_id, 'hi'
         )
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
         subtopics = [
             topic_domain.Subtopic(
@@ -3717,7 +3820,7 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         user_services.allow_user_to_review_translation_in_language(
             self.admin_id, 'hi'
         )
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
         self.save_new_valid_exploration('exp_1', self.admin_id)
         exp = exp_fetchers.get_exploration_by_id('exp_1')
@@ -3806,12 +3909,14 @@ class ReviewableOpportunitiesHandlerV2Test(test_utils.GenericTestBase):
         self.assertEqual(response['opportunities'][0]['entity_id'], skill_id)
 
 
-class TranslatableContentsHandlerV2Test(test_utils.GenericTestBase):
+class TranslatableContentsHandlerV2Test(ContributorDashboardTestsBase):
     """Unit test for the TranslatableContentsHandlerV2."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
         self.login(self.CURRICULUM_ADMIN_EMAIL)
@@ -3945,8 +4050,11 @@ class TranslatableContentsHandlerV2Test(test_utils.GenericTestBase):
         ]
     )
     def test_handler_filters_out_in_review_suggestions(self) -> None:
-        self.signup('suggester@example.com', 'suggester')
+        self.create_user('suggester@example.com', 'suggester')
         suggester_id = self.get_user_id_from_email('suggester@example.com')
+        # The sign-up flow used to log the user out as a side effect, and this
+        # test relies on calling the handler as a guest.
+        self.logout()
         exp = exp_fetchers.get_exploration_by_id(self.exp_id)
         state_name = list(exp.states.keys())[0]
         content_id = list(
@@ -4048,7 +4156,7 @@ class TranslatableContentsHandlerV2Test(test_utils.GenericTestBase):
     def test_handler_filters_out_list_formats_for_non_reviewer(self) -> None:
         self.logout()
         # Create a new user who is NOT a reviewer for language 'hi'.
-        self.signup('contributor@example.com', 'contributor')
+        self.create_user('contributor@example.com', 'contributor')
         contributor_id = self.get_user_id_from_email('contributor@example.com')
         self.login('contributor@example.com')
 
@@ -4089,7 +4197,7 @@ class TranslatableContentsHandlerV2Test(test_utils.GenericTestBase):
             self.assertEqual(len(response['translatable_contents']), 1)
 
 
-class OpportunitiesCountHandlerTest(test_utils.GenericTestBase):
+class OpportunitiesCountHandlerTest(ContributorDashboardTestsBase):
     """Unit tests for the OpportunitiesCountHandler."""
 
     def _publish_valid_topic(
@@ -4123,9 +4231,11 @@ class OpportunitiesCountHandlerTest(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.admin_id = self.get_user_id_from_email(self.CURRICULUM_ADMIN_EMAIL)
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.set_curriculum_admins([self.CURRICULUM_ADMIN_USERNAME])
 

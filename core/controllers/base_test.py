@@ -63,7 +63,82 @@ FORTY_EIGHT_HOURS_IN_SECS: Final = 48 * 60 * 60
 PADDING: Final = 1
 
 
-class HelperFunctionTests(test_utils.GenericTestBase):
+def _create_user(
+    test_case: test_utils.GenericTestBase, email: str, username: str
+) -> str:
+    """Creates a user directly, bypassing the sign-up web flow.
+
+    The sign-up flow renders and submits web pages and fetches an avatar, all
+    of which make tests slower without exercising any base handler behaviour.
+    The handlers only need the user to exist with a username and an up-to-date
+    terms agreement, so those are set directly here. Tests that check the
+    sign-up flow itself still call signup() explicitly.
+
+    Args:
+        test_case: GenericTestBase. The test case creating the user.
+        email: str. The email of the user.
+        username: str. The username of the user.
+
+    Returns:
+        str. The user ID of the newly created user.
+    """
+    user_settings = user_services.create_new_user(
+        test_case.get_auth_id_from_email(email), email
+    )
+    user_settings.username = username
+    # Web handlers treat accounts without an up-to-date terms agreement as
+    # partially logged in and block them, so record the agreement.
+    user_settings.last_agreed_to_terms = utils.get_current_utc_datetime()
+    # The sign-up flow logs the user in and records this, which prevents the
+    # first handler request from writing a redundant login timestamp.
+    user_settings.last_logged_in = utils.get_current_utc_datetime()
+    user_services.save_user_settings(user_settings)
+    return user_settings.user_id
+
+
+def _add_user_role(username: str, user_role: str) -> None:
+    """Assigns a role to the given user directly, bypassing the admin handler.
+
+    Args:
+        username: str. The username of the user.
+        user_role: str. The role to assign.
+    """
+    user_id = user_services.get_user_id_from_username(username)
+    assert user_id is not None
+    user_services.add_user_role(user_id, user_role)
+
+
+class BaseHandlerTestsBase(test_utils.GenericTestBase):
+    """Base class for the base handler tests.
+
+    Users and roles are created directly instead of through the sign-up web
+    flow and the admin HTTP handlers. The default super admin is still created
+    because some tests log in as it via super_admin_context().
+    """
+
+    def create_user(self, email: str, username: str) -> str:
+        """Creates a user directly, bypassing the sign-up web flow.
+
+        Args:
+            email: str. The email of the user.
+            username: str. The username of the user.
+
+        Returns:
+            str. The user ID of the newly created user.
+        """
+        return _create_user(self, email, username)
+
+    def add_user_role(self, username: str, user_role: str) -> None:
+        """Adds the given role to the user account with the given username.
+
+        Args:
+            username: str. Username of the given user.
+            user_role: str. Role of the given user.
+        """
+        _add_user_role(username, user_role)
+
+
+class HelperFunctionTests(BaseHandlerTestsBase):
 
     def test_load_template(self) -> None:
         oppia_root_path = os.path.join(
@@ -76,7 +151,7 @@ class HelperFunctionTests(test_utils.GenericTestBase):
             )
 
 
-class UniqueTemplateNamesTests(test_utils.GenericTestBase):
+class UniqueTemplateNamesTests(BaseHandlerTestsBase):
     """Tests to ensure that all template filenames in
     core/templates/pages have unique filenames. This is required
     for the backend tests to work correctly since they fetch templates
@@ -95,7 +170,7 @@ class UniqueTemplateNamesTests(test_utils.GenericTestBase):
         self.assertEqual(len(all_template_names), len(set(all_template_names)))
 
 
-class BaseHandlerTests(test_utils.GenericTestBase):
+class BaseHandlerTests(BaseHandlerTestsBase):
 
     TEST_LEARNER_EMAIL: Final = 'test.learner@example.com'
     TEST_LEARNER_USERNAME: Final = 'testlearneruser'
@@ -163,21 +238,21 @@ class BaseHandlerTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(BaseHandlerTests, self).setUp()
-        self.signup('user@example.com', 'user')
+        self.create_user('user@example.com', 'user')
 
         # Create a user to test redirect behavior for the learner.
         # A "learner" is defined as a user who has not created or contributed
         # to any exploration ever.
-        self.signup(self.TEST_LEARNER_EMAIL, self.TEST_LEARNER_USERNAME)
+        self.create_user(self.TEST_LEARNER_EMAIL, self.TEST_LEARNER_USERNAME)
 
         # Create two users to test redirect behavior for the creators.
         # A "creator" is defined as a user who has created, edited or
         # contributed to any exploration at present or in past.
-        self.signup(self.TEST_CREATOR_EMAIL, self.TEST_CREATOR_USERNAME)
-        self.signup(self.TEST_EDITOR_EMAIL, self.TEST_EDITOR_USERNAME)
+        self.create_user(self.TEST_CREATOR_EMAIL, self.TEST_CREATOR_USERNAME)
+        self.create_user(self.TEST_EDITOR_EMAIL, self.TEST_EDITOR_USERNAME)
 
         # Create user that is scheduled for deletion.
-        self.signup(self.DELETED_USER_EMAIL, self.DELETED_USER_USERNAME)
+        self.create_user(self.DELETED_USER_EMAIL, self.DELETED_USER_USERNAME)
         deleted_user_id = self.get_user_id_from_email(self.DELETED_USER_EMAIL)
         wipeout_service.pre_delete_user(deleted_user_id)
 
@@ -698,7 +773,7 @@ class BaseHandlerTests(test_utils.GenericTestBase):
         self.assertRegex(logs[0], 'uh-oh: request GET /')
 
 
-class MissingHandlerArgsTests(test_utils.GenericTestBase):
+class MissingHandlerArgsTests(BaseHandlerTestsBase):
 
     class MissingArgsHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Mock handler for testing."""
@@ -712,7 +787,9 @@ class MissingHandlerArgsTests(test_utils.GenericTestBase):
     def setUp(self) -> None:
         super(MissingHandlerArgsTests, self).setUp()
 
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.login(self.CURRICULUM_ADMIN_EMAIL, is_super_admin=True)
 
         # Modify the testapp to use the MissingArgsHandler.
@@ -738,7 +815,7 @@ class MissingHandlerArgsTests(test_utils.GenericTestBase):
         )
 
 
-class MaintenanceModeTests(test_utils.GenericTestBase):
+class MaintenanceModeTests(BaseHandlerTestsBase):
     """Tests BaseHandler behavior when maintenance mode is enabled.
 
     Each test case runs within a context where ENABLE_MAINTENANCE_MODE is True.
@@ -746,7 +823,7 @@ class MaintenanceModeTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(MaintenanceModeTests, self).setUp()
-        self.signup(
+        self.create_user(
             self.RELEASE_COORDINATOR_EMAIL, self.RELEASE_COORDINATOR_USERNAME
         )
         self.add_user_role(
@@ -887,7 +964,7 @@ class MaintenanceModeTests(test_utils.GenericTestBase):
         self.assertEqual(destroy_auth_session_call_counter.times_called, 1)
 
 
-class CsrfTokenManagerTests(test_utils.GenericTestBase):
+class CsrfTokenManagerTests(BaseHandlerTestsBase):
 
     def test_create_and_validate_token(self) -> None:
         uid = 'user_id'
@@ -940,7 +1017,7 @@ class CsrfTokenManagerTests(test_utils.GenericTestBase):
             )
 
 
-class EscapingTests(test_utils.GenericTestBase):
+class EscapingTests(BaseHandlerTestsBase):
 
     class FakePage(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Fake page for testing autoescaping."""
@@ -956,7 +1033,9 @@ class EscapingTests(test_utils.GenericTestBase):
         super(EscapingTests, self).setUp()
 
         # Update a config property that shows in all pages.
-        self.signup(self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME)
+        self.create_user(
+            self.CURRICULUM_ADMIN_EMAIL, self.CURRICULUM_ADMIN_USERNAME
+        )
         self.login(self.CURRICULUM_ADMIN_EMAIL, is_super_admin=True)
 
         # Modify the testapp to use the fake handler.
@@ -977,7 +1056,7 @@ class EscapingTests(test_utils.GenericTestBase):
         self.assertNotIn('马'.encode('utf-8'), response.body)
 
 
-class RenderDownloadableTests(test_utils.GenericTestBase):
+class RenderDownloadableTests(BaseHandlerTestsBase):
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Mock handler that subclasses BaseHandler and serves a response
@@ -1014,7 +1093,7 @@ class RenderDownloadableTests(test_utils.GenericTestBase):
         self.assertEqual(response.content_type, 'text/plain')
 
 
-class SessionBeginHandlerTests(test_utils.GenericTestBase):
+class SessionBeginHandlerTests(BaseHandlerTestsBase):
     """Tests for /session_begin handler."""
 
     def test_get(self) -> None:
@@ -1028,7 +1107,7 @@ class SessionBeginHandlerTests(test_utils.GenericTestBase):
         self.assertEqual(call_counter.times_called, 1)
 
 
-class SessionEndHandlerTests(test_utils.GenericTestBase):
+class SessionEndHandlerTests(BaseHandlerTestsBase):
     """Tests for /session_end handler."""
 
     def test_get(self) -> None:
@@ -1042,7 +1121,7 @@ class SessionEndHandlerTests(test_utils.GenericTestBase):
         self.assertEqual(call_counter.times_called, 1)
 
 
-class I18nDictsTests(test_utils.GenericTestBase):
+class I18nDictsTests(BaseHandlerTestsBase):
     """Tests for I18n dicts."""
 
     def _extract_keys_from_json_file(self, filename: str) -> List[str]:
@@ -1281,7 +1360,7 @@ class I18nDictsTests(test_utils.GenericTestBase):
         self.assertEqual(sorted(mismatches), [])
 
 
-class GetHandlerTypeIfExceptionRaisedTests(test_utils.GenericTestBase):
+class GetHandlerTypeIfExceptionRaisedTests(BaseHandlerTestsBase):
 
     class FakeHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """A fake handler class."""
@@ -1308,7 +1387,7 @@ class GetHandlerTypeIfExceptionRaisedTests(test_utils.GenericTestBase):
             self.assertTrue(isinstance(response, dict))
 
 
-class CheckAllHandlersHaveDecoratorTests(test_utils.GenericTestBase):
+class CheckAllHandlersHaveDecoratorTests(BaseHandlerTestsBase):
     """Tests that all methods in handlers have authentication decorators
     applied on them.
     """
@@ -1375,7 +1454,7 @@ class CheckAllHandlersHaveDecoratorTests(test_utils.GenericTestBase):
                 self.assertTrue(handler_is_decorated)
 
 
-class GetItemsEscapedCharactersTests(test_utils.GenericTestBase):
+class GetItemsEscapedCharactersTests(BaseHandlerTestsBase):
     """Test that request.GET.items() correctly retrieves escaped characters."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -1410,7 +1489,7 @@ class GetItemsEscapedCharactersTests(test_utils.GenericTestBase):
             self.assertDictContainsSubset(params, result)
 
 
-class ControllerClassNameTests(test_utils.GenericTestBase):
+class ControllerClassNameTests(BaseHandlerTestsBase):
 
     def test_controller_class_names(self) -> None:
         """This function checks that all controller class names end with
@@ -1504,7 +1583,7 @@ class MockHandlerForTestingPageIframingNormalizedRequestDict(TypedDict):
     iframe_restriction: Optional[str]
 
 
-class IframeRestrictionTests(test_utils.GenericTestBase):
+class IframeRestrictionTests(BaseHandlerTestsBase):
 
     class MockHandlerForTestingPageIframing(
         base.BaseHandler[
@@ -1534,7 +1613,7 @@ class IframeRestrictionTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(IframeRestrictionTests, self).setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         # Modify the testapp to use the mock handler.
         self.testapp = webtest.TestApp(
@@ -1582,7 +1661,7 @@ class IframeRestrictionTests(test_utils.GenericTestBase):
         self.logout()
 
 
-class SignUpTests(test_utils.GenericTestBase):
+class SignUpTests(BaseHandlerTestsBase):
 
     def test_error_is_raised_on_opening_new_tab_during_signup(self) -> None:
         """Test that error is raised if user opens a new tab
@@ -1656,7 +1735,7 @@ class SignUpTests(test_utils.GenericTestBase):
         )
 
 
-class CsrfTokenHandlerTests(test_utils.GenericTestBase):
+class CsrfTokenHandlerTests(BaseHandlerTestsBase):
 
     def test_valid_token_is_returned(self) -> None:
         """Test that a valid CSRF token is returned by
@@ -1671,7 +1750,7 @@ class CsrfTokenHandlerTests(test_utils.GenericTestBase):
         )
 
 
-class SchemaValidationIntegrationTests(test_utils.GenericTestBase):
+class SchemaValidationIntegrationTests(BaseHandlerTestsBase):
     """Tests all the functionality of SVS(Schema-Validation-System)
     architecture.
     """
@@ -1954,7 +2033,7 @@ class SchemaValidationIntegrationTests(test_utils.GenericTestBase):
         self.assertEqual(list_of_handlers_to_be_removed, [], error_msg)
 
 
-class SchemaValidationUrlArgsTests(test_utils.GenericTestBase):
+class SchemaValidationUrlArgsTests(BaseHandlerTestsBase):
     """Tests to check schema validation architecture for url path elements."""
 
     exp_id = 'exp_id'
@@ -1995,7 +2074,7 @@ class SchemaValidationUrlArgsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(SchemaValidationUrlArgsTests, self).setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.mock_testapp1 = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -2101,7 +2180,7 @@ class MockHandlerWithDefaultPutSchemaNormalizedPayloadDict(TypedDict):
     exploration_id: str
 
 
-class SchemaValidationRequestArgsTests(test_utils.GenericTestBase):
+class SchemaValidationRequestArgsTests(BaseHandlerTestsBase):
     """Tests to check schema validation architecture for request args."""
 
     exp_id: Final = 'exp_id'
@@ -2194,7 +2273,7 @@ class SchemaValidationRequestArgsTests(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(SchemaValidationRequestArgsTests, self).setUp()
-        self.signup(self.OWNER_EMAIL, self.OWNER_USERNAME)
+        self.create_user(self.OWNER_EMAIL, self.OWNER_USERNAME)
         self.owner_id = self.get_user_id_from_email(self.OWNER_EMAIL)
         self.mock_testapp1 = webtest.TestApp(
             webapp2.WSGIApplication(
@@ -2336,7 +2415,7 @@ class HandlerClassWithSchemaInStillNeedsSchemaListRaiseErrorTest(
             )
 
 
-class HeaderRequestsTests(test_utils.GenericTestBase):
+class HeaderRequestsTests(BaseHandlerTestsBase):
     """Tests to check header requests."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -2413,7 +2492,7 @@ class RequestMethodNotInHandlerClassDoNotRaiseMissingSchemaErrorTest(
             )
 
 
-class UnsupportedGetOnHtmlHandlerTests(test_utils.GenericTestBase):
+class UnsupportedGetOnHtmlHandlerTests(BaseHandlerTestsBase):
     """Tests that a GET on an HTML handler without get renders the 404 page."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -2444,7 +2523,7 @@ class UnsupportedGetOnHtmlHandlerTests(test_utils.GenericTestBase):
             self.assertTrue(len(response.body) > 0)
 
 
-class HeadRequestWithoutGetTests(test_utils.GenericTestBase):
+class HeadRequestWithoutGetTests(BaseHandlerTestsBase):
     """Tests HEAD requests on a handler that does not support GET."""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -2483,7 +2562,7 @@ class MockHandlerNormalizedRequestDict(TypedDict):
     arg_a: str
 
 
-class HandlerClassWithBothRequestAndPayloadTest(test_utils.GenericTestBase):
+class HandlerClassWithBothRequestAndPayloadTest(BaseHandlerTestsBase):
     """This test class ensures that SVS architecture validates both request args
     and payload args if they are present in a single request method."""
 
@@ -2572,7 +2651,7 @@ class MockUploadHandlerNormalizedRequestDict(TypedDict):
     image: bytes
 
 
-class ImageUploadHandlerTest(test_utils.GenericTestBase):
+class ImageUploadHandlerTest(BaseHandlerTestsBase):
     """This test class ensures that schema validation is done successfully
     for handlers which upload image files.
     """
@@ -2615,7 +2694,7 @@ class ImageUploadHandlerTest(test_utils.GenericTestBase):
 
     def setUp(self) -> None:
         super(ImageUploadHandlerTest, self).setUp()
-        self.signup(self.TEST_LEARNER_EMAIL, self.TEST_LEARNER_USERNAME)
+        self.create_user(self.TEST_LEARNER_EMAIL, self.TEST_LEARNER_USERNAME)
         self.testapp = webtest.TestApp(
             webapp2.WSGIApplication(
                 [
@@ -2655,7 +2734,7 @@ class ImageUploadHandlerTest(test_utils.GenericTestBase):
         self.logout()
 
 
-class UrlPathNormalizationTest(test_utils.GenericTestBase):
+class UrlPathNormalizationTest(BaseHandlerTestsBase):
     """Tests that ensure url path arguments are normalized"""
 
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
@@ -2706,7 +2785,7 @@ class UrlPathNormalizationTest(test_utils.GenericTestBase):
             )
 
 
-class RaiseErrorOnGetTest(test_utils.GenericTestBase):
+class RaiseErrorOnGetTest(BaseHandlerTestsBase):
     """This test class is to ensure handlers with schema raises error
     when they use self.request or self.payload."""
 
@@ -2787,7 +2866,7 @@ class RaiseErrorOnGetTest(test_utils.GenericTestBase):
             )
 
 
-class LogTypeTests(test_utils.GenericTestBase):
+class LogTypeTests(BaseHandlerTestsBase):
     """Tests for the LogType Enum."""
 
     def test_log_type_enum_values(self) -> None:
@@ -2796,7 +2875,7 @@ class LogTypeTests(test_utils.GenericTestBase):
         self.assertEqual(base.LogType.EXCEPTION, 'exception')
 
 
-class ExceptionsLoggingTests(test_utils.GenericTestBase):
+class ExceptionsLoggingTests(BaseHandlerTestsBase):
     """Tests the logging behavior of handle_exception in BaseHandler."""
 
     def setUp(self) -> None:
