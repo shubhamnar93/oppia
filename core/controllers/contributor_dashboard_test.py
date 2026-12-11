@@ -3322,13 +3322,14 @@ class ContributorAllStatsSummariesHandlerTest(ContributorDashboardTestsBase):
     def test_get_contributor_certificate_raises_invalid_date_exception(
         self,
     ) -> None:
-        from_date = utils.get_current_local_datetime() - datetime.timedelta(
-            days=1
-        )
+        # The handler compares the "to" date against the current UTC date, so
+        # the dates here have to be derived from the UTC date as well. Using
+        # the local date makes this test timezone-dependent: it fails whenever
+        # the local date is behind the UTC date, e.g. late in the evening in
+        # timezones west of UTC.
+        from_date = utils.get_current_utc_date() - datetime.timedelta(days=1)
         from_date_str = from_date.strftime('%Y-%m-%d')
-        to_date = utils.get_current_local_datetime() + datetime.timedelta(
-            days=1
-        )
+        to_date = utils.get_current_utc_date() + datetime.timedelta(days=1)
         to_date_str = to_date.strftime('%Y-%m-%d')
 
         self.login(self.OWNER_EMAIL)
