@@ -139,7 +139,6 @@ class BaseHandlerTestsBase(test_utils.GenericTestBase):
 
 
 class HelperFunctionTests(BaseHandlerTestsBase):
-
     def test_load_template(self) -> None:
         oppia_root_path = os.path.join(
             'core', 'templates', 'pages', 'oppia-root'
@@ -171,7 +170,6 @@ class UniqueTemplateNamesTests(BaseHandlerTestsBase):
 
 
 class BaseHandlerTests(BaseHandlerTestsBase):
-
     TEST_LEARNER_EMAIL: Final = 'test.learner@example.com'
     TEST_LEARNER_USERNAME: Final = 'testlearneruser'
     TEST_CREATOR_EMAIL: Final = 'test.creator@example.com'
@@ -774,7 +772,6 @@ class BaseHandlerTests(BaseHandlerTestsBase):
 
 
 class MissingHandlerArgsTests(BaseHandlerTestsBase):
-
     class MissingArgsHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Mock handler for testing."""
 
@@ -965,7 +962,6 @@ class MaintenanceModeTests(BaseHandlerTestsBase):
 
 
 class CsrfTokenManagerTests(BaseHandlerTestsBase):
-
     def test_create_and_validate_token(self) -> None:
         uid = 'user_id'
 
@@ -1018,7 +1014,6 @@ class CsrfTokenManagerTests(BaseHandlerTestsBase):
 
 
 class EscapingTests(BaseHandlerTestsBase):
-
     class FakePage(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Fake page for testing autoescaping."""
 
@@ -1027,7 +1022,7 @@ class EscapingTests(BaseHandlerTestsBase):
 
         def post(self) -> None:
             """Handles POST requests."""
-            self.render_json({'big_value': u'\n<script>马={{'})
+            self.render_json({'big_value': '\n<script>马={{'})
 
     def setUp(self) -> None:
         super(EscapingTests, self).setUp()
@@ -1057,7 +1052,6 @@ class EscapingTests(BaseHandlerTestsBase):
 
 
 class RenderDownloadableTests(BaseHandlerTestsBase):
-
     class MockHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """Mock handler that subclasses BaseHandler and serves a response
         that is of a 'downloadable' type.
@@ -1296,9 +1290,7 @@ class I18nDictsTests(BaseHandlerTestsBase):
                         html_key_list = self._extract_keys_from_html_file(
                             os.path.join(root, filename)
                         )
-                        if not set(html_key_list) <= set(
-                            en_key_list
-                        ):  # pylint: disable=unneeded-not
+                        if not set(html_key_list) <= set(en_key_list):  # pylint: disable=unneeded-not
                             self.log_line(
                                 'ERROR: Undefined keys in %s:'
                                 % os.path.join(root, filename)
@@ -1361,7 +1353,6 @@ class I18nDictsTests(BaseHandlerTestsBase):
 
 
 class GetHandlerTypeIfExceptionRaisedTests(BaseHandlerTestsBase):
-
     class FakeHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
         """A fake handler class."""
 
@@ -1490,7 +1481,6 @@ class GetItemsEscapedCharactersTests(BaseHandlerTestsBase):
 
 
 class ControllerClassNameTests(BaseHandlerTestsBase):
-
     def test_controller_class_names(self) -> None:
         """This function checks that all controller class names end with
         either 'Handler', 'Page' or 'FileDownloader'.
@@ -1584,7 +1574,6 @@ class MockHandlerForTestingPageIframingNormalizedRequestDict(TypedDict):
 
 
 class IframeRestrictionTests(BaseHandlerTestsBase):
-
     class MockHandlerForTestingPageIframing(
         base.BaseHandler[
             Dict[str, str],
@@ -1662,7 +1651,6 @@ class IframeRestrictionTests(BaseHandlerTestsBase):
 
 
 class SignUpTests(BaseHandlerTestsBase):
-
     def test_error_is_raised_on_opening_new_tab_during_signup(self) -> None:
         """Test that error is raised if user opens a new tab
         during signup.
@@ -1736,7 +1724,6 @@ class SignUpTests(BaseHandlerTestsBase):
 
 
 class CsrfTokenHandlerTests(BaseHandlerTestsBase):
-
     def test_valid_token_is_returned(self) -> None:
         """Test that a valid CSRF token is returned by
         the handler.
@@ -1996,9 +1983,7 @@ class SchemaValidationIntegrationTests(BaseHandlerTestsBase):
         """
 
         list_of_handlers_to_be_removed = []
-        handler_names_which_require_schemas = (
-            handler_schema_constants.HANDLER_CLASS_NAMES_WHICH_STILL_NEED_SCHEMAS
-        )
+        handler_names_which_require_schemas = handler_schema_constants.HANDLER_CLASS_NAMES_WHICH_STILL_NEED_SCHEMAS
         list_of_routes_which_need_schemas = (
             self._get_list_of_routes_which_need_schemas()
         )

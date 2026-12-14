@@ -95,7 +95,6 @@ class StoryDomainTestsBase(test_utils.GenericTestBase):
 
 
 class StoryChangeTests(StoryDomainTestsBase):
-
     def test_story_change_object_with_missing_cmd(self) -> None:
         with self.assertRaisesRegex(
             utils.ValidationError, 'Missing cmd key in change dict'
@@ -426,7 +425,8 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
         # codebase we plan to get rid of the tests that intentionally test wrong
         # inputs that we can normally catch by typing.
         self._assert_valid_thumbnail_filename_for_story(
-            'Expected thumbnail filename to be a string, received 10', 10  # type: ignore[arg-type]
+            'Expected thumbnail filename to be a string, received 10',
+            10,  # type: ignore[arg-type]
         )
         self._assert_valid_thumbnail_filename_for_story(
             'Thumbnail filename should not start with a dot.', '.name'
@@ -453,7 +453,8 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
         # codebase we plan to get rid of the tests that intentionally test wrong
         # inputs that we can normally catch by typing.
         self._assert_valid_thumbnail_filename_for_story_node(
-            'Expected thumbnail filename to be a string, received 10', 10  # type: ignore[arg-type]
+            'Expected thumbnail filename to be a string, received 10',
+            10,  # type: ignore[arg-type]
         )
         self._assert_valid_thumbnail_filename_for_story_node(
             'Thumbnail filename should not start with a dot.', '.name'
@@ -477,9 +478,11 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
 
     def test_story_node_thumbnail_size_in_bytes_validation(self) -> None:
         self.story.story_contents.nodes[0].thumbnail_filename = 'image.svg'
-        self.story.story_contents.nodes[0].thumbnail_bg_color = (
-            constants.ALLOWED_THUMBNAIL_BG_COLORS['chapter'][0]
-        )
+        self.story.story_contents.nodes[
+            0
+        ].thumbnail_bg_color = constants.ALLOWED_THUMBNAIL_BG_COLORS['chapter'][
+            0
+        ]
         self.story.story_contents.nodes[0].thumbnail_size_in_bytes = 0
         self._assert_validation_error(
             'Story node thumbnail size in bytes cannot be zero.'
@@ -880,9 +883,9 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
             'Expected title to be a string, received 1'
         )
 
-        self.story.story_contents.nodes[0].title = (
-            'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'
-        )
+        self.story.story_contents.nodes[
+            0
+        ].title = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'
         self._assert_validation_error(
             'Chapter title should be less than 36 chars'
         )
@@ -1150,9 +1153,9 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
             'Expected planned publication date to be a datetime, received '
             '10 July'
         )
-        self.story.story_contents.nodes[0].planned_publication_date = (
-            datetime.datetime.now()
-        )
+        self.story.story_contents.nodes[
+            0
+        ].planned_publication_date = datetime.datetime.now()
 
         # TODO(#13059): Here we use MyPy ignore because after we fully type the
         # codebase we plan to get rid of the tests that intentionally test wrong
@@ -1161,9 +1164,9 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
         self._assert_validation_error(
             'Expected last modified to be a datetime, received 1'
         )
-        self.story.story_contents.nodes[0].last_modified = (
-            datetime.datetime.now()
-        )
+        self.story.story_contents.nodes[
+            0
+        ].last_modified = datetime.datetime.now()
 
         # TODO(#13059): Here we use MyPy ignore because after we fully type the
         # codebase we plan to get rid of the tests that intentionally test wrong
@@ -1175,18 +1178,18 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
         self.story.story_contents.nodes[0].first_publication_date = None
 
     def test_node_is_upcoming(self) -> None:
-        self.story.story_contents.nodes[0].status = (
-            constants.STORY_NODE_STATUS_DRAFT
-        )
-        self.story.story_contents.nodes[0].planned_publication_date = (
-            datetime.datetime(2023, 1, 1)
-        )
-        self.story.story_contents.nodes[1].status = (
-            constants.STORY_NODE_STATUS_READY_TO_PUBLISH
-        )
-        self.story.story_contents.nodes[1].planned_publication_date = (
-            datetime.datetime(2022, 12, 29)
-        )
+        self.story.story_contents.nodes[
+            0
+        ].status = constants.STORY_NODE_STATUS_DRAFT
+        self.story.story_contents.nodes[
+            0
+        ].planned_publication_date = datetime.datetime(2023, 1, 1)
+        self.story.story_contents.nodes[
+            1
+        ].status = constants.STORY_NODE_STATUS_READY_TO_PUBLISH
+        self.story.story_contents.nodes[
+            1
+        ].planned_publication_date = datetime.datetime(2022, 12, 29)
 
         def _mock_get_current_time_in_millisecs() -> int:
             return 1672483686000
@@ -1204,18 +1207,18 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
             )
 
     def test_node_is_behind_schedule(self) -> None:
-        self.story.story_contents.nodes[0].status = (
-            constants.STORY_NODE_STATUS_DRAFT
-        )
-        self.story.story_contents.nodes[0].planned_publication_date = (
-            datetime.datetime(2023, 1, 1)
-        )
-        self.story.story_contents.nodes[1].status = (
-            constants.STORY_NODE_STATUS_READY_TO_PUBLISH
-        )
-        self.story.story_contents.nodes[1].planned_publication_date = (
-            datetime.datetime(2022, 12, 29)
-        )
+        self.story.story_contents.nodes[
+            0
+        ].status = constants.STORY_NODE_STATUS_DRAFT
+        self.story.story_contents.nodes[
+            0
+        ].planned_publication_date = datetime.datetime(2023, 1, 1)
+        self.story.story_contents.nodes[
+            1
+        ].status = constants.STORY_NODE_STATUS_READY_TO_PUBLISH
+        self.story.story_contents.nodes[
+            1
+        ].planned_publication_date = datetime.datetime(2022, 12, 29)
 
         def _mock_get_current_time_in_millisecs() -> int:
             return 1672483686000
@@ -3078,9 +3081,9 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
             story_domain.Arc('arc_1', 'Adventure 1', '', ['node_1'])
         )
         self.story.story_contents.get_arc('arc_1').title = 'Updated Title'
-        self.story.story_contents.get_arc('arc_1').description = (
-            'Updated Description'
-        )
+        self.story.story_contents.get_arc(
+            'arc_1'
+        ).description = 'Updated Description'
         self.assertEqual(
             self.story.story_contents.get_arc('arc_1').title, 'Updated Title'
         )
@@ -3091,7 +3094,6 @@ class StoryDomainUnitTests(StoryDomainTestsBase):
 
 
 class StorySummaryTests(StoryDomainTestsBase):
-
     def setUp(self) -> None:
         super().setUp()
         current_time = utils.get_current_utc_datetime()
