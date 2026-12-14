@@ -375,6 +375,21 @@ class WipeoutServicePreDeleteTests(WipeoutTestBase):
     # there is no need to run the (expensive) full deletion pipeline here.
 
     def test_pre_delete_user_email_subscriptions(self) -> None:
+        # The signup flow creates the user's email preferences model. The tests
+        # here create users directly (to stay fast), so create the model
+        # explicitly to mirror a user who actually signed up. Otherwise this
+        # test would only check the fallback defaults for a user without any
+        # stored email preferences.
+        user_services.update_email_preferences(
+            self.user_1_id,
+            feconf.DEFAULT_EMAIL_UPDATES_PREFERENCE,
+            feconf.DEFAULT_EDITOR_ROLE_EMAIL_PREFERENCE,
+            feconf.DEFAULT_FEEDBACK_MESSAGE_EMAIL_PREFERENCE,
+            feconf.DEFAULT_SUBSCRIPTION_EMAIL_PREFERENCE,
+            can_receive_contributor_dashboard_email=(
+                feconf.DEFAULT_CONTRIBUTOR_DASHBOARD_EMAIL_PREFERENCE
+            ),
+        )
         email_preferences = user_services.get_email_preferences(self.user_1_id)
         self.assertEqual(
             email_preferences.can_receive_email_updates,
