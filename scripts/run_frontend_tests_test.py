@@ -547,6 +547,24 @@ class RunFrontendTestsTests(test_utils.GenericTestBase):
         self.assertFalse(self.frontend_coverage_checks_called)
         self.assertIn(1, self.sys_exit_message)
 
+    def test_skip_build_does_not_run_the_build(self) -> None:
+        with self.swap_success_Popen, self.print_swap, self.swap_build:
+            with self.swap_install_third_party_libs, self.swap_common:
+                with self.swap_check_frontend_coverage:
+                    run_frontend_tests.main(args=['--skip_build'])
+
+        self.assertEqual(self.build_args, [])
+
+    def test_skip_build_does_not_run_the_build_on_production(self) -> None:
+        with self.swap_success_Popen, self.print_swap, self.swap_build:
+            with self.swap_install_third_party_libs, self.swap_common:
+                with self.swap_check_frontend_coverage:
+                    run_frontend_tests.main(
+                        args=['--run_minified_tests', '--skip_build']
+                    )
+
+        self.assertEqual(self.build_args, [])
+
     def test_frontend_tests_are_run_correctly_on_production(self) -> None:
         with self.swap_success_Popen, self.print_swap, self.swap_build:
             with self.swap_install_third_party_libs, self.swap_common:

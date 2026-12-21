@@ -278,6 +278,25 @@ class RunBackendTestsTests(test_utils.GenericTestBase):
             os.path.join(_LOAD_TESTS_DIR, 'new_test.py'), test_modules
         )
 
+    def test_dist_dir_is_not_treated_as_test_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dist_test_dir = os.path.join(temp_dir, 'dist', 'extensions')
+            os.makedirs(dist_test_dir)
+            # The Angular build copies extension test files into dist, so we
+            # simulate one here to check that it is ignored.
+            with open(
+                os.path.join(dist_test_dir, 'dist_test.py'),
+                'w',
+                encoding='utf-8',
+            ):
+                pass
+
+            test_modules = run_backend_tests.get_all_test_targets_from_path(
+                temp_dir
+            )
+
+        self.assertEqual([], test_modules)
+
     def test_subprocess_error_while_execution_throws_error(self) -> None:
 
         test_cmd = 'python -m scripts.run_backend_tests'
@@ -1431,3 +1450,71 @@ class RunBackendTestsTests(test_utils.GenericTestBase):
         # Verify emulator contexts were entered.
         self.assertTrue(emulator_context_entered['cloud_datastore'])
         self.assertTrue(emulator_context_entered['redis'])
+
+    def test_main_with_exclude_scalability_tests_sets_env_var(self) -> None:
+        env_var = common.SKIP_SCALABILITY_TESTS_ENV_VAR
+        original_value = os.environ.pop(env_var, None)
+
+        def restore_env_var() -> None:
+            if original_value is None:
+                os.environ.pop(env_var, None)
+            else:
+                os.environ[env_var] = original_value
+
+        self.addCleanup(restore_env_var)
+        env_var_values = []
+
+        def mock_pytest_main(*_: str, **__: str) -> int:
+            env_var_values.append(os.environ.get(env_var))
+            return 0
+
+        with unittest.mock.patch('pytest.main', side_effect=mock_pytest_main):
+            with self.swap_redis_server:
+                with self.swap_cloud_datastore_emulator:
+                    with self.print_swap:
+                        run_backend_tests.main(
+                            args=[
+                                '--use_pytest',
+                                '--test_targets=core.utils_test',
+                                '--skip_install',
+                                '--exclude_scalability_tests',
+                            ]
+                        )
+
+        # The env var must already be set when the tests are run, since the
+        # scalability_test decorator reads it when the test modules are
+        # imported.
+        self.assertEqual(env_var_values, ['1'])
+
+    def test_main_without_exclude_scalability_tests_does_not_set_env_var(
+        self,
+    ) -> None:
+        env_var = common.SKIP_SCALABILITY_TESTS_ENV_VAR
+        original_value = os.environ.pop(env_var, None)
+
+        def restore_env_var() -> None:
+            if original_value is None:
+                os.environ.pop(env_var, None)
+            else:
+                os.environ[env_var] = original_value
+
+        self.addCleanup(restore_env_var)
+        env_var_values = []
+
+        def mock_pytest_main(*_: str, **__: str) -> int:
+            env_var_values.append(os.environ.get(env_var))
+            return 0
+
+        with unittest.mock.patch('pytest.main', side_effect=mock_pytest_main):
+            with self.swap_redis_server:
+                with self.swap_cloud_datastore_emulator:
+                    with self.print_swap:
+                        run_backend_tests.main(
+                            args=[
+                                '--use_pytest',
+                                '--test_targets=core.utils_test',
+                                '--skip_install',
+                            ]
+                        )
+
+        self.assertEqual(env_var_values, [None])

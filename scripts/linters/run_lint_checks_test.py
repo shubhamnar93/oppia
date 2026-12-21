@@ -25,10 +25,10 @@ import sys
 
 from core.tests import test_utils
 
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .. import concurrent_task_utils, install_third_party_libs
-from . import run_lint_checks
+from . import codeowner_linter, linter_utils, run_lint_checks
 
 os.environ['GRPC_ENABLE_FORK_SUPPORT'] = '1'
 
@@ -60,6 +60,41 @@ def mock_install_third_party_libs_main() -> None:
     return
 
 
+class MockCodeownerLintChecksManager(linter_utils.BaseLinter):
+    """A no-op codeowner linter.
+
+    The codeowner checks are covered by codeowner_linter_test.py, and running
+    them here walks the whole repository, which dominates the runtime of these
+    tests.
+    """
+
+    def perform_all_lint_checks(
+        self,
+    ) -> List[concurrent_task_utils.TaskResult]:
+        """Returns no results, since the codeowner checks are not under test.
+
+        Returns:
+            list(TaskResult). An empty list of results.
+        """
+        return []
+
+
+def mock_get_codeowner_linters(
+    unused_file_cache: run_lint_checks.FileCache,
+) -> Tuple[MockCodeownerLintChecksManager, None]:
+    """Returns a no-op codeowner linter instead of the real one.
+
+    Args:
+        unused_file_cache: FileCache. Provides thread-safe access to cached
+            file content.
+
+    Returns:
+        tuple(MockCodeownerLintChecksManager, None). The custom and third party
+        linter objects.
+    """
+    return MockCodeownerLintChecksManager(), None
+
+
 def all_checks_passed(linter_stdout: List[str]) -> bool:
     """Helper function to check if all checks have passed.
 
@@ -76,12 +111,32 @@ def all_checks_passed(linter_stdout: List[str]) -> bool:
 class PreCommitLinterTests(test_utils.LinterTestBase):
     """Tests for methods in run_lint_checks module."""
 
+    # These tests only exercise the linter orchestration, so they do not need
+    # any users. Skipping the default super admin avoids running a full
+    # sign-up for every test.
+    AUTO_CREATE_DEFAULT_SUPERADMIN_USER: bool = False
+
     def setUp(self) -> None:
         super().setUp()
+        # The default super admin sign-up used to log the user out as a side
+        # effect. Since we skip that sign-up, reset the login state explicitly
+        # so that tests always start as guests.
+        self.logout()
         self.sys_swap = self.swap(sys, 'exit', mock_exit)
         self.install_swap = self.swap_with_checks(
             install_third_party_libs, 'main', mock_install_third_party_libs_main
         )
+        # Every call to main() runs the codeowner linter, which walks the whole
+        # repository and takes most of the runtime of these tests. Its checks
+        # are covered by codeowner_linter_test.py, so stub it out here.
+        self.codeowner_swap = self.swap(
+            codeowner_linter, 'get_linters', mock_get_codeowner_linters
+        )
+        self.codeowner_swap.__enter__()
+
+    def tearDown(self) -> None:
+        self.codeowner_swap.__exit__(None, None, None)
+        super().tearDown()
 
     def test_main_with_no_files(self) -> None:
         def mock_get_all_filepaths(
